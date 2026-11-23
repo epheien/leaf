@@ -1,6 +1,11 @@
 use super::{App, LinkFlash};
 use crate::markdown::{LinkId, LinkSpan};
-use std::collections::{HashMap, HashSet};
+use percent_encoding::percent_decode_str;
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Component, Path, PathBuf},
+};
+use syntect::{highlighting::ThemeSet, parsing::SyntaxSet};
 
 pub(super) fn link_spans_to_map(link_spans: Vec<LinkSpan>) -> HashMap<usize, Vec<LinkSpan>> {
     let mut map: HashMap<usize, Vec<LinkSpan>> = HashMap::new();
@@ -186,9 +191,31 @@ impl App {
         });
     }
 
-    pub(crate) fn open_link_with(&self, id: LinkId, open: impl FnOnce(&str)) {
+    pub(crate) fn open_link_with(
+        &mut self,
+        id: LinkId,
+        ss: &SyntaxSet,
+        themes: &ThemeSet,
+        open: impl FnOnce(&str),
+    ) {
         match self.link_target(id) {
-            Some(LinkTarget::Url(url)) => open(url),
+            Some(LinkTarget::Url(url)) => {
+                let Some(relative) = relative_markdown_path(url) else {
+                    return open(url);
+                };
+                let base = self
+                    .filepath()
+                    .and_then(Path::parent)
+                    .unwrap_or(Path::new(""));
+                let path = base.join(relative);
+                if path.is_file() && self.load_path(path, ss, themes) {
+                    self.last_click = None;
+                    self.clear_link_flash();
+                } else {
+                    self.exit_link_select_mode();
+                    self.set_link_flash(LinkFlash::OpenFailed);
+                }
+            }
             Some(LinkTarget::CurrentFile) => {
                 if let Some(path) = self.filepath() {
                     open(&path.display().to_string());
@@ -197,6 +224,23 @@ impl App {
             None => {}
         }
     }
+}
+
+fn relative_markdown_path(destination: &str) -> Option<PathBuf> {
+    let raw_path = destination.split(['?', '#']).next()?;
+    // A URI scheme or a Windows drive prefix can both look like a filename.
+    let first_segment = raw_path.split(['/', '\\']).next()?;
+    if first_segment.contains(':') {
+        return None;
+    }
+    let decoded = percent_decode_str(raw_path).decode_utf8().ok()?;
+    let path = Path::new(decoded.as_ref());
+    if decoded.starts_with(['/', '\\'])
+        || matches!(path.components().next(), Some(Component::Prefix(_)))
+    {
+        return None;
+    }
+    App::is_markdown_extension(path.extension()?.to_str()?).then(|| path.to_path_buf())
 }
 
 enum LinkTarget<'a> {

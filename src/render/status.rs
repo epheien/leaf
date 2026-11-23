@@ -271,15 +271,16 @@ pub(super) fn clipboard_hint() -> &'static str {
 }
 
 fn link_flash_section(app: &App) -> Option<Vec<Span<'static>>> {
-    let (flash, started) = app.link_flash()?;
-    if started.elapsed() >= std::time::Duration::from_millis(FLASH_DURATION_MS) {
-        return None;
-    }
+    let flash = app.active_link_flash()?;
     let theme = app_theme();
     let bar_bg = status_bar_bg();
     let (text, fg) = match flash {
         LinkFlash::Copied => (" Copied to clipboard ", theme.ui.status_success_fg),
         LinkFlash::CopyFailed => (clipboard_hint(), theme.ui.status_error_fg),
+        LinkFlash::OpenFailed => (
+            " Cannot open linked Markdown file ",
+            theme.ui.status_error_fg,
+        ),
         LinkFlash::NoneVisible => (" No link in view ", theme.ui.status_error_fg),
     };
     Some(vec![Span::styled(text, Style::default().fg(fg).bg(bar_bg))])
@@ -385,7 +386,7 @@ pub(crate) fn build_status_bar(app: &App, pct: u16) -> Vec<Span<'static>> {
     }
     let outer_separator = Span::raw(" ");
 
-    if !app.is_mouse_capture_enabled() {
+    if !app.is_mouse_capture_enabled() && app.active_link_flash() != Some(LinkFlash::OpenFailed) {
         let theme = app_theme();
         let mut left = status_brand_section();
         left.push(Span::styled(

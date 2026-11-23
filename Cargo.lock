@@ -826,6 +826,7 @@ dependencies = [
  "crossterm",
  "fs2",
  "mmdflux",
+ "percent-encoding",
  "pulldown-cmark",
  "ratatui",
  "semver",

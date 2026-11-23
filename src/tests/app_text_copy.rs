@@ -1,7 +1,7 @@
 use super::common::app_helpers::{
     draw_app as draw, markdown_app, parse_markdown_for_test, status_text,
 };
-use super::{lock_theme_test_state, test_assets, test_md_theme};
+use super::{lock_theme_test_state, test_assets, test_md_theme, test_syntax_set, test_theme_set};
 use crate::{
     app::{is_word_char, marker_len, App, AppMode, CopyRange, COPY_HIGHLIGHT_DURATION_MS},
     markdown::parse_markdown_with_width,
@@ -70,6 +70,8 @@ fn clicks(
                 row,
                 modifiers,
             },
+            &test_syntax_set(),
+            test_theme_set(),
             |text| {
                 copied.borrow_mut().push(text.to_owned());
                 copy_succeeds

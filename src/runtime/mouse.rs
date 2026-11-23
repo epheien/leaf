@@ -13,13 +13,27 @@ use syntect::{highlighting::ThemeSet, parsing::SyntaxSet};
 
 use super::DOUBLE_CLICK_THRESHOLD;
 
-pub(super) fn handle_mouse_event(app: &mut App, mouse: MouseEvent) -> bool {
-    handle_mouse_event_with(app, mouse, copy_to_clipboard, super::open_url_in_background)
+pub(super) fn handle_mouse_event(
+    app: &mut App,
+    mouse: MouseEvent,
+    ss: &SyntaxSet,
+    themes: &ThemeSet,
+) -> bool {
+    handle_mouse_event_with(
+        app,
+        mouse,
+        ss,
+        themes,
+        copy_to_clipboard,
+        super::open_url_in_background,
+    )
 }
 
 pub(crate) fn handle_mouse_event_with(
     app: &mut App,
     mouse: MouseEvent,
+    ss: &SyntaxSet,
+    themes: &ThemeSet,
     copy_link: impl FnOnce(&str) -> bool,
     open_link: impl FnOnce(&str),
 ) -> bool {
@@ -161,7 +175,7 @@ pub(crate) fn handle_mouse_event_with(
                     .filter(|&id| app.link_url(id).is_some())
                 {
                     if mouse.modifiers.contains(KeyModifiers::CONTROL) {
-                        app.open_link_with(id, open_link);
+                        app.open_link_with(id, ss, themes, open_link);
                         true
                     } else if is_double_click || mouse.modifiers.contains(KeyModifiers::ALT) {
                         app.copy_link_with(id, copy_link);

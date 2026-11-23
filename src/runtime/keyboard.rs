@@ -404,7 +404,7 @@ pub(super) fn handle_key_event(
     } else {
         let mut mode_exited = false;
 
-        match handle_select_mode_keys(app, &key) {
+        match handle_select_mode_keys(app, &key, ss, themes) {
             SelectModeOutcome::Consumed => {
                 return Ok(HandleResult::Continue { redraw: true });
             }
@@ -444,12 +444,17 @@ pub(crate) enum SelectModeOutcome {
     Inactive,
 }
 
-pub(crate) fn handle_select_mode_keys(app: &mut App, key: &KeyEvent) -> SelectModeOutcome {
+pub(crate) fn handle_select_mode_keys(
+    app: &mut App,
+    key: &KeyEvent,
+    ss: &SyntaxSet,
+    themes: &ThemeSet,
+) -> SelectModeOutcome {
     if app.mode() != crate::app::AppMode::Document {
         return SelectModeOutcome::Inactive;
     }
     let exited = if app.is_link_select_mode() {
-        if super::link_select_keys::handle_link_select_key(app, key) {
+        if super::link_select_keys::handle_link_select_key(app, key, ss, themes) {
             return SelectModeOutcome::Consumed;
         }
         app.exit_link_select_mode()

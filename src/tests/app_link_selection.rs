@@ -2,14 +2,11 @@ use super::common::app_helpers::{
     draw_app as draw, markdown_app, parse_markdown_for_test, status_text,
     sync_app_width as sync_width,
 };
-use super::{lock_theme_test_state, test_assets};
+use super::{lock_theme_test_state, test_assets, test_syntax_set, test_theme_set, unique_temp_dir};
 use crate::{
     app::{App, LinkFlash},
     markdown::LinkId,
-    runtime::{
-        handle_link_select_key_with, handle_mouse_event_with, handle_select_mode_keys,
-        SelectModeOutcome,
-    },
+    runtime::{handle_link_select_key_with, handle_mouse_event_with, SelectModeOutcome},
     theme::app_theme,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -22,6 +19,10 @@ use unicode_segmentation::UnicodeSegmentation;
 
 fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
     KeyEvent::new(code, modifiers)
+}
+
+fn handle_select_mode_keys(app: &mut App, key: &KeyEvent) -> SelectModeOutcome {
+    crate::runtime::handle_select_mode_keys(app, key, &test_syntax_set(), test_theme_set())
 }
 
 const DOC_PATH: &str = "/docs/selection.md";
@@ -583,6 +584,7 @@ fn copy_keys_copy_selected_link_once() {
         ("https://example.test/한글?a=1&b=2", ctrl_x, false),
         ("https://example.test/한글?a=1&b=2", enter, false),
         ("#top", ctrl_x, true),
+        ("../docs/My%20File.md", enter, true),
     ] {
         let source = format!("[First](https://first.test) [Selected]({destination})");
         let mut app = app_for(&source, 117);
@@ -599,6 +601,8 @@ fn copy_keys_copy_selected_link_once() {
         assert!(handle_link_select_key_with(
             &mut app,
             &event,
+            &test_syntax_set(),
+            test_theme_set(),
             |text| {
                 copied.borrow_mut().push(text.to_owned());
                 succeeds
@@ -641,6 +645,18 @@ fn ctrl_o_opens_like_ctrl_click_and_keeps_selection() {
         ("https://a.test", Some(DOC_PATH), Some("https://a.test")),
         ("mailto:x@y.test", Some(DOC_PATH), Some("mailto:x@y.test")),
         ("docs/a.pdf", Some(DOC_PATH), Some("docs/a.pdf")),
+        (
+            "https://a.test/a.md",
+            Some(DOC_PATH),
+            Some("https://a.test/a.md"),
+        ),
+        ("//a.test/a.md", Some(DOC_PATH), Some("//a.test/a.md")),
+        ("/docs/a.md", Some(DOC_PATH), Some("/docs/a.md")),
+        (
+            "file:///docs/a.md",
+            Some(DOC_PATH),
+            Some("file:///docs/a.md"),
+        ),
         ("#x", Some(DOC_PATH), Some(DOC_PATH)),
         ("#x", None, None),
     ] {
@@ -658,6 +674,8 @@ fn ctrl_o_opens_like_ctrl_click_and_keeps_selection() {
         assert!(handle_link_select_key_with(
             &mut app,
             &key(KeyCode::Char('o'), KeyModifiers::CONTROL),
+            &test_syntax_set(),
+            test_theme_set(),
             |text| {
                 copied.borrow_mut().push(text.to_owned());
                 true
@@ -672,6 +690,84 @@ fn ctrl_o_opens_like_ctrl_click_and_keeps_selection() {
         let after = draw(&mut app, 120, 7);
         assert_eq!(after, selected);
     }
+}
+
+#[test]
+fn keyboard_and_mouse_follow_relative_links_from_each_document() {
+    let _guard = lock_theme_test_state();
+    let root = unique_temp_dir("leaf-relative-links");
+    let docs = root.join("docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    let start = root.join("index.md");
+    let source = "[Guide](./docs/My%20Guide.MARKDOWN)";
+    std::fs::write(&start, source).unwrap();
+    std::fs::write(docs.join("My Guide.MARKDOWN"), "[Next](../end.md)").unwrap();
+    std::fs::write(root.join("end.md"), "# Destination").unwrap();
+
+    let mut app = app_with_path(source, 87, start.to_str());
+    draw(&mut app, 90, 8);
+    app.enter_link_select_mode();
+    assert_eq!(
+        handle_select_mode_keys(&mut app, &key(KeyCode::Char('o'), KeyModifiers::CONTROL)),
+        SelectModeOutcome::Consumed
+    );
+    assert_eq!(app.filename(), "My Guide.MARKDOWN");
+    assert!(!app.is_link_select_mode());
+    let buffer = draw(&mut app, 90, 8);
+    let (column, row) = label_cells(&buffer, "Next")[0];
+    assert!(handle_mouse_event_with(
+        &mut app,
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::CONTROL,
+        },
+        &test_syntax_set(),
+        test_theme_set(),
+        |_| unreachable!(),
+        |_| panic!("a local Markdown link should open in Leaf"),
+    ));
+    assert_eq!(app.filename(), "end.md");
+    assert_eq!(
+        app.filepath().unwrap().canonicalize().unwrap(),
+        root.join("end.md").canonicalize().unwrap()
+    );
+    assert!(content_rows(&draw(&mut app, 90, 8))
+        .iter()
+        .any(|row| row.contains("Destination")));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn stdin_document_resolves_links_from_the_working_directory() {
+    let _guard = lock_theme_test_state();
+    let mut app = markdown_app("[Readme](README.md)", 87, "stdin", None);
+    app.open_link_with(LinkId(0), &test_syntax_set(), test_theme_set(), |_| {
+        panic!("a relative Markdown link from stdin should open in Leaf")
+    });
+    assert_eq!(app.filepath().unwrap(), std::path::Path::new("README.md"));
+}
+
+#[test]
+fn missing_relative_document_reports_failure_in_place() {
+    let _guard = lock_theme_test_state();
+    let mut app = app_for("[Missing](missing.md#section)", 87);
+    app.toggle_mouse_capture();
+    draw(&mut app, 90, 8);
+    app.enter_link_select_mode();
+    assert!(handle_link_select_key_with(
+        &mut app,
+        &key(KeyCode::Char('o'), KeyModifiers::CONTROL),
+        &test_syntax_set(),
+        test_theme_set(),
+        |_| unreachable!(),
+        |_| panic!("a missing Markdown file should not open externally"),
+    ));
+    assert_eq!(app.filepath().unwrap(), std::path::Path::new(DOC_PATH));
+    let buffer = draw(&mut app, 90, 8);
+    assert!(status_text(&buffer).contains("Cannot open linked Markdown file"));
+    assert!(!label_cells(&buffer, "Missing").is_empty());
 }
 
 #[test]
@@ -718,6 +814,8 @@ fn mouse_copy_exits_selection_and_ctrl_click_keeps_it() {
                     row,
                     modifiers,
                 },
+                &test_syntax_set(),
+                test_theme_set(),
                 |text| {
                     copied.borrow_mut().push(text.to_owned());
                     true
@@ -758,6 +856,8 @@ fn effect_keys_do_nothing_outside_selection() {
         assert!(!handle_link_select_key_with(
             &mut app,
             &event,
+            &test_syntax_set(),
+            test_theme_set(),
             |text| {
                 copied.borrow_mut().push(text.to_owned());
                 true
@@ -1010,6 +1110,8 @@ fn mouse_wheel_exits_everywhere() {
                     row: area.y,
                     modifiers: KeyModifiers::NONE,
                 },
+                &test_syntax_set(),
+                test_theme_set(),
                 |_| unreachable!(),
                 |_| unreachable!(),
             ));

@@ -130,7 +130,7 @@ pub(crate) struct StatusCacheKey {
     watch_flash_active: bool,
     watch_error: bool,
     config_flash_active: bool,
-    link_flash_active: bool,
+    link_flash: Option<LinkFlash>,
     path_flash_active: bool,
     code_block_flash_active: bool,
     history_flash_active: bool,
@@ -915,11 +915,7 @@ impl App {
                 .as_ref()
                 .map(|(_, t)| t.elapsed() < Duration::from_millis(FLASH_DURATION_MS))
                 .unwrap_or(false),
-            link_flash_active: self
-                .link_flash
-                .as_ref()
-                .map(|(_, t)| t.elapsed() < Duration::from_millis(FLASH_DURATION_MS))
-                .unwrap_or(false),
+            link_flash: self.active_link_flash(),
             path_flash_active: self
                 .path_flash
                 .as_ref()

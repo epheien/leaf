@@ -245,11 +245,11 @@ pub(crate) fn run(
                         app.toc_dragging && matches!(mouse.kind, MouseEventKind::Drag(_));
                     let toc_drag_ended =
                         app.toc_dragging && matches!(mouse.kind, MouseEventKind::Up(_));
-                    if mouse::handle_mouse_event(app, mouse) {
+                    if mouse::handle_mouse_event(app, mouse, ss, themes) {
                         needs_redraw = true;
-                    }
-                    if toc_dragged {
-                        sync_render_width(terminal, app, ss, themes)?;
+                        if toc_dragged || matches!(mouse.kind, MouseEventKind::Down(_)) {
+                            sync_render_width(terminal, app, ss, themes)?;
+                        }
                     }
                     if toc_drag_ended {
                         pending_resize = None;

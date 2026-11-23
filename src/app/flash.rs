@@ -23,10 +23,11 @@ pub(crate) enum WatchFlash {
     NotActive,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LinkFlash {
     Copied,
     CopyFailed,
+    OpenFailed,
     NoneVisible,
 }
 
@@ -164,6 +165,11 @@ impl App {
 
     pub(crate) fn link_flash(&self) -> Option<(&LinkFlash, &Instant)> {
         self.link_flash.as_ref().map(|(f, t)| (f, t))
+    }
+
+    pub(crate) fn active_link_flash(&self) -> Option<LinkFlash> {
+        let (flash, started) = self.link_flash()?;
+        (started.elapsed() < std::time::Duration::from_millis(FLASH_DURATION_MS)).then_some(*flash)
     }
 
     pub(crate) fn clear_link_flash(&mut self) {
