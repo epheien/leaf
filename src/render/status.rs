@@ -281,6 +281,7 @@ fn link_flash_section(app: &App) -> Option<Vec<Span<'static>>> {
             " Cannot open linked Markdown file ",
             theme.ui.status_error_fg,
         ),
+        LinkFlash::BackFailed => (" Cannot reopen previous file ", theme.ui.status_error_fg),
         LinkFlash::NoneVisible => (" No link in view ", theme.ui.status_error_fg),
     };
     Some(vec![Span::styled(text, Style::default().fg(fg).bg(bar_bg))])
@@ -386,7 +387,12 @@ pub(crate) fn build_status_bar(app: &App, pct: u16) -> Vec<Span<'static>> {
     }
     let outer_separator = Span::raw(" ");
 
-    if !app.is_mouse_capture_enabled() && app.active_link_flash() != Some(LinkFlash::OpenFailed) {
+    if !app.is_mouse_capture_enabled()
+        && !matches!(
+            app.active_link_flash(),
+            Some(LinkFlash::OpenFailed | LinkFlash::BackFailed)
+        )
+    {
         let theme = app_theme();
         let mut left = status_brand_section();
         left.push(Span::styled(

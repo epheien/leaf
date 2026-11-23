@@ -28,6 +28,7 @@ pub(crate) enum LinkFlash {
     Copied,
     CopyFailed,
     OpenFailed,
+    BackFailed,
     NoneVisible,
 }
 

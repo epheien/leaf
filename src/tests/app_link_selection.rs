@@ -699,12 +699,19 @@ fn keyboard_and_mouse_follow_relative_links_from_each_document() {
     let docs = root.join("docs");
     std::fs::create_dir_all(&docs).unwrap();
     let start = root.join("index.md");
-    let source = "[Guide](./docs/My%20Guide.MARKDOWN)";
-    std::fs::write(&start, source).unwrap();
+    let source = format!(
+        "{}[Guide](./docs/My%20Guide.MARKDOWN)\n\n{}",
+        "above\n\n".repeat(15),
+        "below\n\n".repeat(8)
+    );
+    std::fs::write(&start, &source).unwrap();
     std::fs::write(docs.join("My Guide.MARKDOWN"), "[Next](../end.md)").unwrap();
     std::fs::write(root.join("end.md"), "# Destination").unwrap();
 
-    let mut app = app_with_path(source, 87, start.to_str());
+    let mut app = app_with_path(&source, 87, start.to_str());
+    draw(&mut app, 90, 8);
+    let original_scroll = app.link_spans_by_line.keys().min().copied().unwrap() - 2;
+    app.scroll_to(original_scroll);
     draw(&mut app, 90, 8);
     app.enter_link_select_mode();
     assert_eq!(
@@ -736,6 +743,23 @@ fn keyboard_and_mouse_follow_relative_links_from_each_document() {
     assert!(content_rows(&draw(&mut app, 90, 8))
         .iter()
         .any(|row| row.contains("Destination")));
+    let ss = test_syntax_set();
+    let themes = test_theme_set();
+    assert!(app.go_back_link(&ss, themes));
+    assert_eq!(app.filename(), "My Guide.MARKDOWN");
+    std::fs::remove_file(&start).unwrap();
+    assert!(app.go_back_link(&ss, themes));
+    assert_eq!(app.active_link_flash(), Some(LinkFlash::BackFailed));
+    assert_eq!(app.filename(), "My Guide.MARKDOWN");
+    std::fs::write(&start, source).unwrap();
+    assert!(app.go_back_link(&ss, themes));
+    assert_eq!(app.filepath(), Some(start.as_path()));
+    assert_eq!(app.scroll(), original_scroll);
+    assert!(!app.go_back_link(&ss, themes));
+
+    app.open_link_with(LinkId(0), &ss, themes, |_| unreachable!());
+    assert!(app.load_path(root.join("end.md"), &ss, themes));
+    assert!(!app.go_back_link(&ss, themes));
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -743,10 +767,17 @@ fn keyboard_and_mouse_follow_relative_links_from_each_document() {
 fn stdin_document_resolves_links_from_the_working_directory() {
     let _guard = lock_theme_test_state();
     let mut app = markdown_app("[Readme](README.md)", 87, "stdin", None);
+    app.set_watch_from_config(true);
     app.open_link_with(LinkId(0), &test_syntax_set(), test_theme_set(), |_| {
         panic!("a relative Markdown link from stdin should open in Leaf")
     });
     assert_eq!(app.filepath().unwrap(), std::path::Path::new("README.md"));
+    assert!(app.is_watch_enabled());
+    assert!(app.go_back_link(&test_syntax_set(), test_theme_set()));
+    assert!(app.filepath().is_none());
+    assert_eq!(app.filename(), "stdin");
+    assert_eq!(app.link_url(LinkId(0)), Some("README.md"));
+    assert!(!app.is_watch_enabled());
 }
 
 #[test]

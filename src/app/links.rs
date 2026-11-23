@@ -23,6 +23,17 @@ pub(super) struct ScreenGeometryCacheKey {
     gutter: usize,
 }
 
+enum LinkOrigin {
+    File(PathBuf),
+    Stdin(String),
+}
+
+pub(super) struct LinkVisit {
+    origin: LinkOrigin,
+    source_line: usize,
+    row_in_line: usize,
+}
+
 impl App {
     pub(crate) fn set_links(&mut self, link_urls: Vec<String>, link_spans: Vec<LinkSpan>) {
         self.link_urls = link_urls;
@@ -208,13 +219,28 @@ impl App {
                     .and_then(Path::parent)
                     .unwrap_or(Path::new(""));
                 let path = base.join(relative);
-                if path.is_file() && self.load_path(path, ss, themes) {
-                    self.last_click = None;
-                    self.clear_link_flash();
-                } else {
+                let Some(src) = read_linked_file(&path) else {
                     self.exit_link_select_mode();
                     self.set_link_flash(LinkFlash::OpenFailed);
-                }
+                    return;
+                };
+                let source_line = self.source_line_at(self.scroll);
+                let row_in_line = self
+                    .source_line_map
+                    .iter()
+                    .take(self.scroll)
+                    .filter(|&&line| line == source_line)
+                    .count();
+                let origin = match &self.filepath {
+                    Some(path) => LinkOrigin::File(path.clone()),
+                    None => LinkOrigin::Stdin(std::mem::take(&mut self.source)),
+                };
+                self.link_history.push(LinkVisit {
+                    origin,
+                    source_line,
+                    row_in_line,
+                });
+                self.install_source(Some(path), src, ss, themes);
             }
             Some(LinkTarget::CurrentFile) => {
                 if let Some(path) = self.filepath() {
@@ -223,6 +249,50 @@ impl App {
             }
             None => {}
         }
+    }
+
+    pub(crate) fn go_back_link(&mut self, ss: &SyntaxSet, themes: &ThemeSet) -> bool {
+        let Some(visit) = self.link_history.pop() else {
+            return false;
+        };
+        let (path, src) = match visit.origin {
+            LinkOrigin::File(ref path) => {
+                let Some(src) = read_linked_file(path) else {
+                    self.link_history.push(visit);
+                    self.set_link_flash(LinkFlash::BackFailed);
+                    return true;
+                };
+                (Some(path.clone()), src)
+            }
+            LinkOrigin::Stdin(src) => (None, src),
+        };
+        self.install_source(path, src, ss, themes);
+        // The restored document's TOC or line numbers can change the available width.
+        crate::runtime::sync_render_width_for_app(self.terminal_width, self, ss, themes);
+        let row = self
+            .source_line_map
+            .iter()
+            .enumerate()
+            .filter(|&(_, &line)| line == visit.source_line)
+            .map(|(row, _)| row)
+            .take(visit.row_in_line + 1)
+            .last()
+            .or_else(|| {
+                self.source_line_map
+                    .iter()
+                    .position(|&line| line > visit.source_line)
+            })
+            .unwrap_or(self.max_scroll());
+        self.scroll_to(row);
+        true
+    }
+}
+
+fn read_linked_file(path: &Path) -> Option<String> {
+    if path.is_file() {
+        super::mode::read_text_file(path).ok()
+    } else {
+        None
     }
 }
 

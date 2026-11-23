@@ -219,30 +219,46 @@ impl App {
         let Ok(src) = super::mode::read_text_file(&path) else {
             return false;
         };
-        let filename = super::path_label(&path);
-        let file_state = read_file_state(&path);
-        let content_hash = hash_str(&src);
-        let detected_mode = super::mode::detect_mode(Some(&path), false, &src);
+        self.install_source(Some(path), src, ss, themes);
+        self.link_history.clear();
+        true
+    }
+
+    pub(super) fn install_source(
+        &mut self,
+        path: Option<PathBuf>,
+        src: String,
+        ss: &SyntaxSet,
+        themes: &ThemeSet,
+    ) {
         let ext = path
-            .extension()
+            .as_ref()
+            .and_then(|p| p.extension())
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_string();
-
-        let first_load = self.filepath.is_none();
-        self.filename = filename;
-        if let Some(n) = self.file_history_length.filter(|n| *n > 0) {
-            super::history::record_open(path.clone(), n as usize);
-        }
-        self.filepath = Some(path);
-        if first_load && self.watch_from_config {
-            self.watch = true;
-            self.watch_error = false;
-        }
-        self.last_file_state = file_state;
-        self.last_content_hash = content_hash;
+        let detected_mode = if let Some(path) = &path {
+            self.filename = super::path_label(path);
+            if let Some(n) = self.file_history_length.filter(|n| *n > 0) {
+                super::history::record_open(path.clone(), n as usize);
+            }
+            if self.filepath.is_none() && self.watch_from_config {
+                self.watch = true;
+            }
+            super::mode::detect_mode(Some(path), false, &src)
+        } else {
+            self.filename = "stdin".into();
+            self.watch = false;
+            super::AppMode::Document
+        };
+        self.watch_error = false;
+        self.last_file_state = path.as_ref().and_then(read_file_state);
+        self.filepath = path;
+        self.last_content_hash = hash_str(&src);
         self.last_hash_check = Some(Instant::now());
         self.reload_flash = None;
+        self.last_click = None;
+        self.clear_link_flash();
         self.scroll = 0;
         self.help_open = false;
         self.file_picker.open = false;
@@ -271,7 +287,6 @@ impl App {
             }
         }
         self.clear_toc_scroll_state();
-        true
     }
 
     pub(crate) fn reparse_source(&mut self, ss: &SyntaxSet, themes: &ThemeSet) {

@@ -513,6 +513,9 @@ fn handle_shared_keys(
         return Ok(outcome);
     }
     match key.code {
+        KeyCode::Backspace if !app.is_diff_mode() && app.go_back_link(ss, themes) => {
+            Ok(SharedOutcome::Handled)
+        }
         KeyCode::Esc => {
             if app.is_diff_preview_visible() {
                 let theme = crate::theme::current_syntect_theme(themes);
