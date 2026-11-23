@@ -30,6 +30,10 @@ enum LinkOrigin {
 
 pub(super) struct LinkVisit {
     origin: LinkOrigin,
+    position: ReadingPosition,
+}
+
+pub(super) struct ReadingPosition {
     source_line: usize,
     row_in_line: usize,
 }
@@ -224,22 +228,12 @@ impl App {
                     self.set_link_flash(LinkFlash::OpenFailed);
                     return;
                 };
-                let source_line = self.source_line_at(self.scroll);
-                let row_in_line = self
-                    .source_line_map
-                    .iter()
-                    .take(self.scroll)
-                    .filter(|&&line| line == source_line)
-                    .count();
+                let position = self.reading_position();
                 let origin = match &self.filepath {
                     Some(path) => LinkOrigin::File(path.clone()),
                     None => LinkOrigin::Stdin(std::mem::take(&mut self.source)),
                 };
-                self.link_history.push(LinkVisit {
-                    origin,
-                    source_line,
-                    row_in_line,
-                });
+                self.link_history.push(LinkVisit { origin, position });
                 self.install_source(Some(path), src, ss, themes);
             }
             Some(LinkTarget::CurrentFile) => {
@@ -269,22 +263,38 @@ impl App {
         self.install_source(path, src, ss, themes);
         // The restored document's TOC or line numbers can change the available width.
         crate::runtime::sync_render_width_for_app(self.terminal_width, self, ss, themes);
-        let row = self
+        self.scroll_to(self.row_for_reading_position(visit.position));
+        true
+    }
+
+    pub(super) fn reading_position(&self) -> ReadingPosition {
+        let source_line = self.source_line_at(self.scroll);
+        let row_in_line = self
             .source_line_map
             .iter()
+            .take(self.scroll)
+            .filter(|&&line| line == source_line)
+            .count();
+        ReadingPosition {
+            source_line,
+            row_in_line,
+        }
+    }
+
+    pub(super) fn row_for_reading_position(&self, position: ReadingPosition) -> usize {
+        self.source_line_map
+            .iter()
             .enumerate()
-            .filter(|&(_, &line)| line == visit.source_line)
+            .filter(|&(_, &line)| line == position.source_line)
             .map(|(row, _)| row)
-            .take(visit.row_in_line + 1)
+            .take(position.row_in_line + 1)
             .last()
             .or_else(|| {
                 self.source_line_map
                     .iter()
-                    .position(|&line| line > visit.source_line)
+                    .position(|&line| line > position.source_line)
             })
-            .unwrap_or(self.max_scroll());
-        self.scroll_to(row);
-        true
+            .unwrap_or(self.max_scroll())
     }
 }
 

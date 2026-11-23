@@ -169,6 +169,27 @@ claude "explain Rust lifetimes" | leaf
 cat TESTING.md | leaf
 ```
 
+## Images
+
+Open a Markdown file in the interactive viewer to see its images. For example,
+`leaf README.md` displays the screenshot near the top of this file. Both
+`![Screenshot](images/preview.png)` and HTML `<img>` tags work. Relative paths
+resolve from the Markdown file's directory, or from the working directory for
+stdin. Leaf also loads HTTP and HTTPS image URLs. Supported formats are PNG,
+JPEG, GIF and WebP. Animated images display their first frame.
+
+- **Kitty or Ghostty** displays images directly.
+- **tmux** needs a Kitty-capable outer terminal with truecolor and
+  `set -g allow-passthrough on` in `~/.tmux.conf`. Apply the change to an
+  existing session with `tmux source-file ~/.tmux.conf`.
+- **Herdr** displays Kitty graphics by default with a compatible outer terminal.
+  If you previously disabled graphics in the Herdr TUI, set `kitty_graphics = true`
+  under `[terminal]` in the Herdr configuration and reattach the client.
+
+Set `LEAF_KITTY_IMAGES=1` if your Kitty-compatible terminal is not recognized.
+Set `LEAF_KITTY_IMAGES=0` to use alt text and skip image loading. Leaf also uses
+alt text in inline mode, with `NO_COLOR` set, or when an image cannot be decoded.
+
 ## Inline Mode
 
 Render Markdown directly to **stdout** without the interactive TUI:

@@ -153,6 +153,7 @@ pub(crate) struct AppConfig {
 }
 
 pub(crate) struct App {
+    pub(crate) images: Option<crate::images::Images>,
     pub(super) lines: Vec<Line<'static>>,
     pub(super) plain_lines: Vec<String>,
     pub(super) scroll: usize,
@@ -317,6 +318,7 @@ impl App {
             .map(|line| line.to_lowercase())
             .collect();
         let mut app = Self {
+            images: None,
             lines,
             plain_lines,
             scroll: 0,

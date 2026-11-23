@@ -1,6 +1,6 @@
 use super::App;
 use crate::markdown::{
-    hash_file_contents, hash_str, parse_markdown_with_width, read_file_state, ParseResult,
+    hash_file_contents, hash_str, parse_markdown_with_images, read_file_state, ParseResult,
 };
 use std::{
     path::PathBuf,
@@ -94,6 +94,9 @@ impl App {
             src
         };
 
+        if let Some(images) = &mut self.images {
+            images.reset_document();
+        }
         self.reparse_source(ss, themes);
         self.mark_reloaded(file_state, content_hash);
         true
@@ -254,6 +257,9 @@ impl App {
         self.watch_error = false;
         self.last_file_state = path.as_ref().and_then(read_file_state);
         self.filepath = path;
+        if let Some(images) = &mut self.images {
+            images.reset_document();
+        }
         self.last_content_hash = hash_str(&src);
         self.last_hash_check = Some(Instant::now());
         self.reload_flash = None;
@@ -287,6 +293,36 @@ impl App {
             }
         }
         self.clear_toc_scroll_state();
+    }
+
+    pub(crate) fn poll_images(&mut self, ss: &SyntaxSet, themes: &ThemeSet) -> bool {
+        if !self
+            .images
+            .as_mut()
+            .is_some_and(crate::images::Images::poll)
+            || self.is_diff_mode()
+        {
+            return false;
+        }
+        let position = self.reading_position();
+        let link_select = self.link_select;
+        let code_select = self.code_select;
+        let goto = self
+            .goto_line
+            .target
+            .and_then(|row| self.line_number_map.get(row).copied());
+        let goto_error = self.goto_line.error;
+        let parsed = self.parse_current_source(ss, themes);
+        self.apply_reparsed(parsed);
+        self.scroll = self
+            .row_for_reading_position(position)
+            .min(self.max_scroll());
+        self.link_select = link_select;
+        self.code_select = code_select;
+        self.goto_line.target =
+            goto.and_then(|logical| self.line_number_map.iter().position(|&n| n == logical));
+        self.goto_line.error = goto_error;
+        true
     }
 
     pub(crate) fn reparse_source(&mut self, ss: &SyntaxSet, themes: &ThemeSet) {
@@ -328,10 +364,17 @@ impl App {
         });
     }
 
-    pub(super) fn parse_current_source(&self, ss: &SyntaxSet, themes: &ThemeSet) -> ParseResult {
+    pub(super) fn parse_current_source(
+        &mut self,
+        ss: &SyntaxSet,
+        themes: &ThemeSet,
+    ) -> ParseResult {
         let theme = current_syntect_theme(themes);
         let at = app_theme();
-        parse_markdown_with_width(
+        let width = self.render_width;
+        let keep_soft_breaks = self.keep_soft_breaks();
+        let document = self.filepath.as_deref();
+        parse_markdown_with_images(
             &self.source,
             ss,
             theme,
@@ -339,7 +382,12 @@ impl App {
             &at.markdown,
             self.file_mode,
             self.code_line_numbers,
-            self.keep_soft_breaks(),
+            keep_soft_breaks,
+            &mut |dest| {
+                self.images
+                    .as_mut()
+                    .map_or_else(Vec::new, |images| images.layout(document, dest, width))
+            },
         )
     }
 

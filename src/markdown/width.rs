@@ -50,7 +50,9 @@ fn line_searchable_text(line: &Line<'_>, marker: &str) -> String {
     let collect_filtered = |spans: &[ratatui::text::Span<'_>]| -> String {
         spans
             .iter()
-            .filter(|s| s.content.as_ref() != marker)
+            .filter(|s| {
+                s.content.as_ref() != marker && !s.content.starts_with(crate::images::PLACEHOLDER)
+            })
             .map(|s| s.content.as_ref())
             .collect()
     };

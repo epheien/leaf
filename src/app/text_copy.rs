@@ -90,6 +90,10 @@ fn line_clusters<'a>(line: &'a Line<'_>) -> Vec<Cluster<'a>> {
     let mut clusters = Vec::new();
     let mut col = 0;
     for span in &line.spans {
+        if span.content.starts_with(crate::images::PLACEHOLDER) {
+            col += span.width();
+            continue;
+        }
         let footnote = span.style.fg == Some(theme.footnote_ref)
             && is_footnote_number(span.content.trim_end());
         let markers = marker_len(span, &theme);

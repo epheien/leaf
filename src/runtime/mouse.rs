@@ -386,6 +386,9 @@ fn try_open_editor(
             let (bin, args) = split_editor_cmd(editor_cmd);
             let mouse_capture = app.is_mouse_capture_enabled();
             let mut stdout = io::stdout();
+            if let Some(images) = &mut app.images {
+                images.clear_terminal(&mut stdout)?;
+            }
             TerminalSession::suspend(&mut stdout, mouse_capture)?;
 
             let status = std::process::Command::new(bin)

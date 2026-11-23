@@ -4,6 +4,7 @@ mod fences;
 mod footnotes;
 mod frontmatter;
 mod highlight;
+mod html_images;
 mod latex;
 mod links;
 mod lists;
@@ -444,6 +445,31 @@ pub(crate) fn parse_markdown_with_width(
     code_line_numbers: bool,
     keep_soft_breaks: bool,
 ) -> ParseResult {
+    parse_markdown_with_images(
+        src,
+        ss,
+        theme,
+        render_width,
+        theme_colors,
+        file_mode,
+        code_line_numbers,
+        keep_soft_breaks,
+        &mut |_| Vec::new(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn parse_markdown_with_images(
+    src: &str,
+    ss: &syntect::parsing::SyntaxSet,
+    theme: &syntect::highlighting::Theme,
+    render_width: usize,
+    theme_colors: &MarkdownTheme,
+    file_mode: bool,
+    code_line_numbers: bool,
+    keep_soft_breaks: bool,
+    image_rows: &mut impl FnMut(&str) -> Vec<Line<'static>>,
+) -> ParseResult {
     let original_src = src;
     let (src, fm_pairs) = frontmatter::extract_frontmatter(src);
     let fm_byte_count = original_src.len() - src.len();
@@ -462,6 +488,8 @@ pub(crate) fn parse_markdown_with_width(
     let mut toc: Vec<TocEntry> = Vec::new();
 
     let mut spans: Vec<LinkedSpan> = Vec::new();
+    let mut pending_image_rows = Vec::new();
+    let mut html_block = String::new();
     let mut in_heading: Option<u8> = None;
     let mut link_spans: Vec<LinkSpan> = Vec::new();
     let mut link_urls: Vec<String> = Vec::new();
@@ -550,6 +578,35 @@ pub(crate) fn parse_markdown_with_width(
         } else {
             blockquote_depth
         };
+        match &ev {
+            MdEvent::Start(Tag::Image { dest_url, .. }) => {
+                pending_image_rows.extend(image_rows(dest_url))
+            }
+            MdEvent::Html(raw) => html_block.push_str(raw),
+            MdEvent::End(TagEnd::HtmlBlock) => {
+                for (src, alt) in html_images::images(&html_block) {
+                    if !alt.is_empty() {
+                        lines.push(Line::from(alt));
+                        state.mark_all_new(lines.len());
+                    }
+                    pending_image_rows.extend(image_rows(&src));
+                    state.append_image_rows(&mut lines, &mut pending_image_rows);
+                }
+                html_block.clear();
+            }
+            MdEvent::InlineHtml(raw)
+                if raw
+                    .get(..4)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("<img")) =>
+            {
+                let image = html_images::images(raw).next();
+                if let Some((src, alt)) = image {
+                    pending_image_rows.extend(image_rows(&src));
+                    ev = MdEvent::Text(alt.into());
+                }
+            }
+            _ => {}
+        }
         if table.is_some()
             && handle_table_event(
                 &mut table,
@@ -564,6 +621,9 @@ pub(crate) fn parse_markdown_with_width(
                 state.mark_table_lines(lines.len(), &lines);
             } else {
                 state.mark_all_new(lines.len());
+            }
+            if table.is_none() {
+                state.append_image_rows(&mut lines, &mut pending_image_rows);
             }
             prev_event_end = range.end;
             continue;
@@ -582,6 +642,11 @@ pub(crate) fn parse_markdown_with_width(
 
         let mut wraps = false;
         let soft_break_flushed = !in_code && keep_soft_breaks && matches!(ev, MdEvent::SoftBreak);
+        let image_boundary = matches!(
+            ev,
+            MdEvent::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item)
+                | MdEvent::HardBreak
+        ) || soft_break_flushed;
         match ev {
             MdEvent::Start(Tag::Table(aligns)) => {
                 start_table(
@@ -1064,6 +1129,9 @@ pub(crate) fn parse_markdown_with_width(
         } else {
             state.mark_all_new(lines.len());
         }
+        if image_boundary {
+            state.append_image_rows(&mut lines, &mut pending_image_rows);
+        }
         if soft_break_flushed {
             state.soft_continuation = true;
         }
@@ -1173,6 +1241,13 @@ impl LineMapState {
             });
             self.push(border || is_empty_line(line) || prev_border);
             prev_border = border;
+        }
+    }
+
+    fn append_image_rows(&mut self, lines: &mut Vec<Line<'static>>, rows: &mut Vec<Line<'static>>) {
+        for row in rows.drain(..) {
+            lines.push(row);
+            self.push(false);
         }
     }
 

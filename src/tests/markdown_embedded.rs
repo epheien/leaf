@@ -4,6 +4,52 @@ use crate::markdown::{parse_markdown, parse_markdown_with_width};
 use crate::*;
 
 #[test]
+fn image_rows_follow_their_block_and_preserve_text_links_and_line_maps() {
+    let (ss, theme) = test_assets();
+    let source = "before ![caption](a.png) after\n\n| table |\n| --- |\n| ![cell](b.png) |\n\n<div>\n<!-- <img src='hidden'> -->\n<IMG SRC='c&amp;d.png' ALT='html caption'>\n</div>\n\n[link](other.md)\n";
+    let mut targets = Vec::new();
+    let parsed = crate::markdown::parse_markdown_with_images(
+        source,
+        &ss,
+        &theme,
+        60,
+        &test_md_theme(),
+        false,
+        true,
+        false,
+        &mut |dest| {
+            targets.push(dest.to_string());
+            vec![ratatui::text::Line::from(format!("image {dest}"))]
+        },
+    );
+    assert_eq!(targets, ["a.png", "b.png", "c&d.png"]);
+    let text = rendered_non_empty_lines(&parsed.lines);
+    for (caption, image) in [
+        ("before caption after", "a.png"),
+        ("cell", "b.png"),
+        ("html caption", "c&d.png"),
+    ] {
+        let first = text.iter().position(|line| line.contains(caption)).unwrap();
+        let row = text
+            .iter()
+            .position(|line| line == &format!("image {image}"))
+            .unwrap();
+        assert!(row > first);
+    }
+    assert_eq!(parsed.link_urls, ["other.md"]);
+    assert!(line_plain_text(&parsed.lines[parsed.link_spans[0].line_idx]).contains("link"));
+    let n = parsed.lines.len();
+    assert_eq!(
+        (
+            parsed.line_number_map.len(),
+            parsed.source_line_map.len(),
+            parsed.paragraph_map.len()
+        ),
+        (n, n, n)
+    );
+}
+
+#[test]
 fn inline_latex_renders_with_latex_style() {
     let (ss, theme) = test_assets();
     let (lines, _, _, _) = parse_markdown(

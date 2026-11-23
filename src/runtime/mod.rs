@@ -92,6 +92,20 @@ pub(crate) fn prepare_initial_picker_state(
     Ok(())
 }
 
+pub(crate) fn draw_document(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    app: &mut App,
+) -> io::Result<()> {
+    terminal.try_draw(|f| {
+        ui(f, app);
+        if let Some(images) = &mut app.images {
+            images.present(f.buffer_mut(), &mut io::stdout().lock())?;
+        }
+        Ok::<_, io::Error>(())
+    })?;
+    Ok(())
+}
+
 pub(crate) fn run(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     app: &mut App,
@@ -116,6 +130,9 @@ pub(crate) fn run(
         if app.poll_picker_loading() {
             needs_redraw = true;
         }
+        if app.poll_images(ss, themes) {
+            needs_redraw = true;
+        }
         if app.poll_history_errors() {
             needs_redraw = true;
         }
@@ -130,7 +147,7 @@ pub(crate) fn run(
         }
 
         if needs_redraw {
-            terminal.draw(|f| ui(f, app))?;
+            draw_document(terminal, app)?;
             needs_redraw = false;
         }
 
@@ -160,7 +177,12 @@ pub(crate) fn run(
             } else {
                 None
             },
-            if app.is_picker_loading() {
+            if app.is_picker_loading()
+                || app
+                    .images
+                    .as_ref()
+                    .is_some_and(crate::images::Images::loading)
+            {
                 Some(PICKER_LOAD_POLL_INTERVAL)
             } else {
                 None
@@ -266,7 +288,14 @@ pub(crate) fn run(
 
         if pending_resize.is_some_and(|started| started.elapsed() >= RESIZE_DEBOUNCE) {
             pending_resize = None;
-            sync_render_width(terminal, app, ss, themes)?;
+            let cell_changed = app
+                .images
+                .as_mut()
+                .is_some_and(crate::images::Images::update_cell_size);
+            if !sync_render_width(terminal, app, ss, themes)? && cell_changed && !app.is_diff_mode()
+            {
+                app.reparse_source(ss, themes);
+            }
             needs_redraw = true;
         }
 

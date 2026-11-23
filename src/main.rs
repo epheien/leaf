@@ -17,6 +17,7 @@ mod completions;
 mod config;
 mod diff;
 mod editor;
+mod images;
 mod inline;
 mod markdown;
 mod picker_width;
@@ -633,10 +634,11 @@ fn main() -> Result<()> {
 
     let diff_files = matches!(app_mode, AppMode::Diff).then(|| diff::parse_unified_diff(&src));
     let at = app_theme();
+    let mut images = images::Images::detect();
     let parsed = if diff_files.is_some() {
         crate::markdown::ParseResult::default()
     } else {
-        parse_markdown_with_width(
+        markdown::parse_markdown_with_images(
             &src,
             ss,
             &theme,
@@ -645,6 +647,11 @@ fn main() -> Result<()> {
             file_mode,
             code_line_numbers,
             keep_soft_breaks,
+            &mut |dest| {
+                images.as_mut().map_or_else(Vec::new, |images| {
+                    images.layout(filepath.as_deref(), dest, DEFAULT_RENDER_WIDTH)
+                })
+            },
         )
     };
     let crate::markdown::ParseResult {
@@ -670,6 +677,7 @@ fn main() -> Result<()> {
             last_file_state,
         },
     );
+    app.images = images;
     app.set_diff_line_numbers(main_line_numbers);
     app.set_links(link_urls, link_spans);
     app.set_code_blocks(code_blocks);
@@ -768,7 +776,7 @@ fn main() -> Result<()> {
         );
         runtime::prepare_initial_picker_state(area.width, &mut app, ss, &ts)?;
         runtime::debug_log(debug_input, "initial_draw draw start");
-        terminal.draw(|f| render::ui(f, &mut app))?;
+        runtime::draw_document(&mut terminal, &mut app)?;
         runtime::debug_log(debug_input, "initial_draw draw done");
         session.finish_initial_draw(&mut terminal)?;
         runtime::debug_log(debug_input, "initial_draw sync end done");
@@ -782,6 +790,12 @@ fn main() -> Result<()> {
         Err(err) => Err(err),
     };
     runtime::debug_log(debug_input, "run loop end");
+    let cleanup = app
+        .images
+        .as_mut()
+        .map(|images| images.clear_terminal(&mut io::stdout().lock()))
+        .transpose();
     let restore_result = session.restore(&mut terminal);
+    cleanup?;
     finish_with_restore(run_result, restore_result)
 }
