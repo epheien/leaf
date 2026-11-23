@@ -442,8 +442,9 @@ leaf --theme rose-pine README.md
 | `p` | Show file path | `Ctrl+Double-Click` | Copy line |
 | `q` | Quit | | |
 
-Use `Ctrl+Click` on a relative Markdown link such as `[Guide](../docs/guide.md)` to
-open the file in Leaf. From the keyboard, select the link with `x` or `X` and press
+Built-in themes show relative Markdown links in green and ordinary links in blue.
+Use `Ctrl+Click` on a green link such as `[Guide](../docs/guide.md)` to open the
+file in Leaf. From the keyboard, select the link with `x` or `X` and press
 `Ctrl+O`. Paths are relative to the current document's directory, or to the working
 directory when reading from stdin. Press `Backspace` to return to your previous
 reading position. Press it again to retrace earlier link jumps.

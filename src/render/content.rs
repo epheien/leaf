@@ -55,13 +55,22 @@ pub(super) fn render_content_panel(f: &mut Frame, app: &mut App, area: Rect) {
         .hovered_link
         .and_then(|(line, index)| app.link_span(line, index))
         .map(|link| link.link_id);
+    let is_markdown_link = |id| {
+        app.link_url(id)
+            .and_then(crate::markdown::relative_markdown_path)
+            .is_some()
+    };
     if let Some(id) = hovered_id {
         style_link_occurrence(
             &mut visible_lines,
             &app.link_spans_by_line,
             scroll,
             id,
-            Style::default().fg(theme.markdown.link_hover),
+            Style::default().fg(if is_markdown_link(id) {
+                theme.markdown.markdown_link_hover
+            } else {
+                theme.markdown.link_hover
+            }),
         );
     }
 
@@ -72,7 +81,11 @@ pub(super) fn render_content_panel(f: &mut Frame, app: &mut App, area: Rect) {
             scroll,
             id,
             Style::default()
-                .fg(theme.markdown.link_text)
+                .fg(if is_markdown_link(id) {
+                    theme.markdown.markdown_link
+                } else {
+                    theme.markdown.link_text
+                })
                 .bg(theme.ui.content_bg)
                 .add_modifier(Modifier::REVERSED),
         );

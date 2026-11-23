@@ -464,7 +464,7 @@ pub(crate) fn detect_mode(path: Option<&Path>, cli_forced: bool, src: &str) -> A
             if is_diff_extension(ext) {
                 return AppMode::Diff;
             }
-            if super::App::is_markdown_extension(ext) || ext.eq_ignore_ascii_case("mdx") {
+            if crate::markdown::is_markdown_extension(ext) || ext.eq_ignore_ascii_case("mdx") {
                 return AppMode::Document;
             }
         }

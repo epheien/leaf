@@ -2,6 +2,7 @@ use super::file_picker::{
     FilePickerEntry, FilePickerMode, PickerIndexResult, PickerIndexTruncation, PickerLoadState,
 };
 use super::App;
+use crate::markdown::is_markdown_extension;
 use std::{fs, path::PathBuf, sync::mpsc, thread, time::Instant};
 use syntect::parsing::SyntaxSet;
 
@@ -10,13 +11,6 @@ const MAX_FUZZY_PICKER_FILES_INDEXED: usize = 10_000;
 const MAX_FUZZY_PICKER_INDEX_DURATION: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl App {
-    pub(crate) fn is_markdown_extension(ext: &str) -> bool {
-        matches!(
-            ext.to_ascii_lowercase().as_str(),
-            "md" | "markdown" | "mdown" | "mkd"
-        )
-    }
-
     pub(crate) fn has_code_syntax(ext: &str, ss: &SyntaxSet) -> bool {
         crate::markdown::resolve_syntax(ext, ss).name != ss.find_syntax_plain_text().name
     }
@@ -26,11 +20,11 @@ impl App {
     }
 
     pub(crate) fn is_plain_text_extension(ext: &str) -> bool {
-        !ext.is_empty() && !Self::is_markdown_extension(ext)
+        !ext.is_empty() && !is_markdown_extension(ext)
     }
 
     pub(crate) fn wrap_as_code_block(src: String, ext: &str, ss: &SyntaxSet) -> (String, bool) {
-        if Self::is_markdown_extension(ext) || !Self::has_code_syntax(ext, ss) {
+        if is_markdown_extension(ext) || !Self::has_code_syntax(ext, ss) {
             (src, false)
         } else {
             (Self::fence_wrap(&src, ext), true)
@@ -39,7 +33,7 @@ impl App {
 
     pub(super) fn is_accepted_path(path: &std::path::Path, extras: &[String]) -> bool {
         match path.extension().and_then(|ext| ext.to_str()) {
-            Some(ext) if Self::is_markdown_extension(ext) => true,
+            Some(ext) if is_markdown_extension(ext) => true,
             Some(ext) => extras.iter().any(|e| e.eq_ignore_ascii_case(ext)),
             None => false,
         }

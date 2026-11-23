@@ -87,7 +87,7 @@ fn label_cells(buffer: &Buffer, label: &str) -> Vec<(u16, u16)> {
 
 fn is_selected(cell: &Cell) -> bool {
     let theme = app_theme();
-    cell.fg == theme.markdown.link_text
+    [theme.markdown.link_text, theme.markdown.markdown_link].contains(&cell.fg)
         && cell.bg == theme.ui.content_bg
         && cell.modifier.contains(Modifier::REVERSED)
 }
@@ -254,6 +254,50 @@ fn undrawn_links_are_not_selectable() {
         assert!(selected_cells(&selected).is_empty());
         assert_eq!(app.scroll(), scroll);
         assert!(status_text(&selected).contains(" No link in view "));
+    }
+}
+
+#[test]
+fn markdown_link_colors_follow_the_destination_on_hover_and_selection() {
+    let _guard = lock_theme_test_state();
+    let mut app = app_for(
+        "[Guide][doc] [Web](https://example.test/guide.md) [Pdf](guide.pdf) [Top](#top)\n\n[doc]: ../My%20Guide.MD?view=1#top",
+        77,
+    );
+    let theme = app_theme().markdown;
+    let idle = draw(&mut app, 80, 8);
+    for (label, color) in [
+        ("Guide", theme.markdown_link),
+        ("Web", theme.link_text),
+        ("Pdf", theme.link_text),
+        ("Top", theme.link_text),
+    ] {
+        for cell in label_cells(&idle, label) {
+            assert_eq!(idle[cell].fg, color, "{label}");
+            assert!(idle[cell].modifier.contains(Modifier::UNDERLINED));
+        }
+    }
+    for (label, hover) in [
+        ("#Guide", theme.markdown_link_hover),
+        ("#Web", theme.link_hover),
+    ] {
+        let cells = label_cells(&idle, label);
+        let (x, y) = cells[0];
+        app.hovered_link = app.find_hovered_link(x, y);
+        let hovered = draw(&mut app, 80, 8);
+        for cell in cells {
+            assert_eq!(hovered[cell].fg, hover, "{label}");
+        }
+    }
+    app.hovered_link = None;
+    app.enter_link_select_mode();
+    for (label, color) in [("#Guide", theme.markdown_link), ("#Web", theme.link_text)] {
+        let selected = draw(&mut app, 80, 8);
+        for cell in label_cells(&selected, label) {
+            assert_eq!(selected[cell].fg, color, "{label}");
+            assert!(selected[cell].modifier.contains(Modifier::REVERSED));
+        }
+        app.link_select_next();
     }
 }
 

@@ -20,7 +20,7 @@ mod wrapping;
 
 pub(crate) use highlight::{highlight_line, highlight_matches_only};
 pub(crate) use latex::to_unicode as math_text;
-pub(crate) use links::{LinkId, LinkSpan};
+pub(crate) use links::{is_markdown_extension, relative_markdown_path, LinkId, LinkSpan};
 pub(crate) use syntax::resolve_syntax;
 use tables::{handle_table_event, start_table, TableBuf};
 #[cfg(test)]
@@ -1158,6 +1158,12 @@ pub(crate) fn parse_markdown_with_images(
         &mut state,
         theme_colors,
         render_width,
+    );
+    links::color_markdown_links(
+        &mut lines,
+        &link_spans,
+        &link_urls,
+        theme_colors.markdown_link,
     );
     for _ in 0..5 {
         lines.push(Line::from(""));

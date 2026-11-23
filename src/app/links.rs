@@ -1,9 +1,8 @@
 use super::{App, LinkFlash};
-use crate::markdown::{LinkId, LinkSpan};
-use percent_encoding::percent_decode_str;
+use crate::markdown::{relative_markdown_path, LinkId, LinkSpan};
 use std::{
     collections::{HashMap, HashSet},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 use syntect::{highlighting::ThemeSet, parsing::SyntaxSet};
 
@@ -304,23 +303,6 @@ fn read_linked_file(path: &Path) -> Option<String> {
     } else {
         None
     }
-}
-
-fn relative_markdown_path(destination: &str) -> Option<PathBuf> {
-    let raw_path = destination.split(['?', '#']).next()?;
-    // A URI scheme or a Windows drive prefix can both look like a filename.
-    let first_segment = raw_path.split(['/', '\\']).next()?;
-    if first_segment.contains(':') {
-        return None;
-    }
-    let decoded = percent_decode_str(raw_path).decode_utf8().ok()?;
-    let path = Path::new(decoded.as_ref());
-    if decoded.starts_with(['/', '\\'])
-        || matches!(path.components().next(), Some(Component::Prefix(_)))
-    {
-        return None;
-    }
-    App::is_markdown_extension(path.extension()?.to_str()?).then(|| path.to_path_buf())
 }
 
 enum LinkTarget<'a> {

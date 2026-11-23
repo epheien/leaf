@@ -1,7 +1,36 @@
-use ratatui::text::{Line, Span};
+use percent_encoding::percent_decode_str;
+use ratatui::{
+    style::Color,
+    text::{Line, Span},
+};
+use std::path::{Component, Path, PathBuf};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::width::{rendered_cluster_width, rendered_span_width};
+
+pub(crate) fn is_markdown_extension(ext: &str) -> bool {
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "md" | "markdown" | "mdown" | "mkd"
+    )
+}
+
+pub(crate) fn relative_markdown_path(destination: &str) -> Option<PathBuf> {
+    let raw_path = destination.split(['?', '#']).next()?;
+    // A URI scheme or a Windows drive prefix can both look like a filename.
+    let first_segment = raw_path.split(['/', '\\']).next()?;
+    if first_segment.contains(':') {
+        return None;
+    }
+    let decoded = percent_decode_str(raw_path).decode_utf8().ok()?;
+    let path = Path::new(decoded.as_ref());
+    if decoded.starts_with(['/', '\\'])
+        || matches!(path.components().next(), Some(Component::Prefix(_)))
+    {
+        return None;
+    }
+    is_markdown_extension(path.extension()?.to_str()?).then(|| path.to_path_buf())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct LinkId(pub(crate) usize);
@@ -70,6 +99,33 @@ pub(super) fn emit_linked_line(
     }
 
     lines.push(Line::from(spans));
+}
+
+/// Use the same span ownership as hit testing, including prefixes and styled link labels.
+pub(super) fn color_markdown_links(
+    lines: &mut [Line<'_>],
+    ranges: &[LinkSpan],
+    urls: &[String],
+    color: Color,
+) {
+    let local: Vec<bool> = urls
+        .iter()
+        .map(|url| relative_markdown_path(url).is_some())
+        .collect();
+    for row in ranges.chunk_by(|a, b| a.line_idx == b.line_idx) {
+        let mut spans = lines[row[0].line_idx].spans.iter_mut();
+        let mut col = 0;
+        for link in row.iter().filter(|link| local[link.link_id.0]) {
+            // emit_linked_line records ranges on whole-span boundaries in display order.
+            while col < link.end_col {
+                let Some(span) = spans.next() else { break };
+                if col >= link.start_col {
+                    span.style.fg = Some(color);
+                }
+                col += rendered_span_width(span);
+            }
+        }
+    }
 }
 
 // Footnotes are rendered first and rewrapped later; recover owners from their ranges.

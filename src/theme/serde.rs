@@ -176,6 +176,8 @@ theme_overrides!(MarkdownThemeOverrides for MarkdownTheme {
     link_icon,
     link_text,
     link_hover,
+    markdown_link,
+    markdown_link_hover,
     blockquote_text,
     text,
     strong_text,

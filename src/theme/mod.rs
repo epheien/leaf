@@ -124,6 +124,8 @@ pub(crate) struct MarkdownTheme {
     pub(crate) link_icon: Color,
     pub(crate) link_text: Color,
     pub(crate) link_hover: Color,
+    pub(crate) markdown_link: Color,
+    pub(crate) markdown_link_hover: Color,
     pub(crate) blockquote_text: Color,
     pub(crate) text: Color,
     pub(crate) strong_text: Color,

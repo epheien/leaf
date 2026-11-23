@@ -194,6 +194,41 @@ fn wrapped_repeated_destinations_keep_distinct_ids_and_continuations() {
 }
 
 #[test]
+fn wrapped_table_link_keeps_its_markdown_color_across_styled_spans() {
+    let (ss, syntax_theme) = test_assets();
+    let theme = test_md_theme();
+    let source = "| Left | Right |\n| --- | --- |\n| [**one** two three four five six seven eight](guide.mdown) | [web](https://example.test/guide.md) |";
+    let parsed =
+        parse_markdown_with_width(source, &ss, &syntax_theme, 25, &theme, false, true, true);
+    assert!(
+        parsed
+            .link_spans
+            .iter()
+            .filter(|range| range.link_id == LinkId(0))
+            .count()
+            > 1
+    );
+    for link in &parsed.link_spans {
+        let mut col = 0;
+        for span in &parsed.lines[link.line_idx].spans {
+            if (link.start_col..link.end_col).contains(&col) {
+                assert_eq!(
+                    span.style.fg == Some(theme.markdown_link),
+                    link.link_id == LinkId(0)
+                );
+                if span.content.contains("one") {
+                    assert!(span
+                        .style
+                        .add_modifier
+                        .contains(ratatui::style::Modifier::BOLD));
+                }
+            }
+            col += span.width();
+        }
+    }
+}
+
+#[test]
 fn mixed_style_mapping_does_not_depend_on_link_color() {
     let (ss, theme) = test_assets();
     let mut md_theme = test_md_theme();
