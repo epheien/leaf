@@ -114,7 +114,11 @@ pub(super) fn cap_table_widths(col_widths: &mut [usize], render_width: usize) {
 
 fn rebuild_fragment(frag: &CellFragment, text: String, link_id: Option<LinkId>) -> CellFragment {
     match frag {
-        CellFragment::InlineMath(_, _, _) => CellFragment::InlineMath(text, false, link_id),
+        CellFragment::InlineMath(span, _, _) => {
+            let mut style = span.style;
+            style.underline_color = None;
+            CellFragment::InlineMath(Span::styled(text, style), false, link_id)
+        }
         CellFragment::Mark(_, _, _) => CellFragment::Mark(text, false, link_id),
         _ => CellFragment::Code(text, false, link_id),
     }
@@ -340,9 +344,14 @@ pub(super) fn align_cell(
                 });
             }
             CellFragment::HardBreak => {}
-            CellFragment::Code(_, _, link_id)
-            | CellFragment::InlineMath(_, _, link_id)
-            | CellFragment::Mark(_, _, link_id) => {
+            CellFragment::InlineMath(span, _, link_id) => {
+                content_width += span.width() + 2;
+                spans.push(LinkedSpan::new(
+                    super::spans::padded_span(span.clone()),
+                    *link_id,
+                ));
+            }
+            CellFragment::Code(_, _, link_id) | CellFragment::Mark(_, _, link_id) => {
                 let styled = format!(" {} ", frag.rendered_text());
                 content_width += display_width(&styled);
                 let (fg, bg) = match frag {

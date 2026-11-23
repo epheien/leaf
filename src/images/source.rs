@@ -9,9 +9,15 @@ use std::{
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Source {
     File(PathBuf),
     Web(String),
+    Formula {
+        tex: String,
+        display: bool,
+        color: ratatui::style::Color,
+    },
 }
 
 impl Source {
@@ -28,9 +34,14 @@ impl Source {
         Some(Self::File(dir.join(decoded.as_ref())))
     }
 
-    fn bytes(self) -> Option<Vec<u8>> {
+    pub(super) fn load(self) -> Option<Picture> {
         let mut bytes = Vec::new();
         match self {
+            Self::Formula {
+                tex,
+                display,
+                color,
+            } => return super::math::render(&tex, display, color),
             Self::File(path) => {
                 if !path.is_file() {
                     return None;
@@ -55,11 +66,10 @@ impl Source {
                     .ok()?;
             }
         }
-        (bytes.len() as u64 <= MAX_BYTES).then_some(bytes)
-    }
-
-    pub(super) fn load(self) -> Option<Picture> {
-        Picture::decode(self.bytes()?)
+        if bytes.len() as u64 > MAX_BYTES {
+            return None;
+        }
+        Picture::decode(bytes)
     }
 }
 

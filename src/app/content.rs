@@ -42,6 +42,18 @@ impl App {
             .into_iter()
             .map(|line| line.to_lowercase())
             .collect();
+        // A displayed equation occupies image cells. Index the expression on its first row.
+        for block in &code_blocks {
+            let row = block.rendered_start + 1;
+            if lines.get(row).is_some_and(|line| {
+                line.spans
+                    .iter()
+                    .any(|span| span.content.starts_with(crate::images::PLACEHOLDER))
+            }) {
+                self.plain_lines[row] =
+                    crate::markdown::math_text(&block.raw_content).to_lowercase();
+            }
+        }
         self.lines = lines;
         self.toc = toc;
         self.highlighted_line_cache = None;
@@ -371,7 +383,6 @@ impl App {
     ) -> ParseResult {
         let theme = current_syntect_theme(themes);
         let at = app_theme();
-        let width = self.render_width;
         let keep_soft_breaks = self.keep_soft_breaks();
         let document = self.filepath.as_deref();
         parse_markdown_with_images(
@@ -383,10 +394,10 @@ impl App {
             self.file_mode,
             self.code_line_numbers,
             keep_soft_breaks,
-            &mut |dest| {
+            &mut |graphic, width| {
                 self.images
                     .as_mut()
-                    .map_or_else(Vec::new, |images| images.layout(document, dest, width))
+                    .map_or_else(Vec::new, |images| images.layout(document, graphic, width))
             },
         )
     }

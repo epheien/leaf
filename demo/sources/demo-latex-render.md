@@ -4,9 +4,13 @@ Render formulas — mathematical expressions directly in the terminal.
 
 ## What LaTeX Rendering is
 
-**LaTeX Rendering** converts mathematical formulas into Unicode symbols right in the terminal — a rare feature for a terminal viewer.
+Leaf typesets formulas as images in terminals with Kitty graphics enabled. Text-only output uses Unicode.
 
 Einstein's famous equation: $E = mc^2$
+
+The quadratic formula
+
+$$x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$$
 
 Euler–Poisson integral:
 

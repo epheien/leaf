@@ -5,7 +5,6 @@ use ratatui::{
     text::{Line, Span},
 };
 
-use super::latex;
 use super::links::{emit_linked_line, register_link, LinkId, LinkSpan, LinkedSpan};
 use super::spans::{
     append_html_style_text, normalize_html_tag, HtmlBufferKind, HtmlStyleBuffer, HtmlTagName,
@@ -50,7 +49,7 @@ impl CellInlineStyle {
 pub(super) enum CellFragment {
     Text(String, CellInlineStyle, bool, Option<LinkId>),
     Code(String, bool, Option<LinkId>),
-    InlineMath(String, bool, Option<LinkId>),
+    InlineMath(Span<'static>, bool, Option<LinkId>),
     LinkMarker(CellInlineStyle),
     Mark(String, bool, Option<LinkId>),
     HardBreak,
@@ -62,7 +61,7 @@ impl CellFragment {
             CellFragment::Text(t, _, _, _)
             | CellFragment::Code(t, _, _)
             | CellFragment::Mark(t, _, _) => t.clone(),
-            CellFragment::InlineMath(t, _, _) => latex::to_unicode(t),
+            CellFragment::InlineMath(span, _, _) => span.content.to_string(),
             CellFragment::LinkMarker(_) => super::with_link_marker(|m| m.to_string()),
             CellFragment::HardBreak => String::new(),
         }
@@ -121,6 +120,7 @@ pub(super) fn handle_table_event(
     render_width: usize,
     link_urls: &mut Vec<String>,
     link_spans: &mut Vec<LinkSpan>,
+    inline_math: &mut impl FnMut(&str) -> Span<'static>,
 ) -> bool {
     let Some(tb) = table.as_mut() else {
         return false;
@@ -135,8 +135,8 @@ pub(super) fn handle_table_event(
             tb.push_code(t.as_ref());
             true
         }
-        MdEvent::InlineMath(t) => {
-            tb.push_inline_math(t.as_ref());
+        MdEvent::InlineMath(tex) => {
+            tb.push_inline_math(tex, || inline_math(tex));
             true
         }
         MdEvent::Start(Tag::TableCell) => true,
@@ -434,13 +434,13 @@ impl TableBuf {
             self.inline_style.link_id,
         ));
     }
-    fn push_inline_math(&mut self, t: &str) {
+    fn push_inline_math(&mut self, t: &str, render: impl FnOnce() -> Span<'static>) {
         if append_html_style_text(&mut self.html_style_buffer, t, self.inline_style.link_id) {
             return;
         }
         let adjacent = self.prev_ends_without_ws();
         self.current_cell.push(CellFragment::InlineMath(
-            t.to_string(),
+            render(),
             adjacent,
             self.inline_style.link_id,
         ));

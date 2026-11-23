@@ -1,4 +1,5 @@
 mod kitty;
+mod math;
 mod source;
 #[cfg(test)]
 mod tests;
@@ -16,6 +17,30 @@ use std::{
     thread,
 };
 
+#[derive(Clone, Copy)]
+pub(crate) enum Graphic<'a> {
+    Image(&'a str),
+    InlineMath {
+        tex: &'a str,
+        text: &'a str,
+        color: Color,
+    },
+    DisplayMath {
+        tex: &'a str,
+        color: Color,
+    },
+}
+
+struct InlineFormula {
+    text: String,
+    cells: String,
+}
+
+struct Placement {
+    picture: u32,
+    grid: (u16, u16),
+}
+
 struct Loader {
     requests: Sender<(u32, Source)>,
     results: Receiver<(u32, Option<Picture>)>,
@@ -24,7 +49,7 @@ struct Loader {
 impl Loader {
     fn new() -> Self {
         let (requests, jobs) = mpsc::channel::<(u32, Source)>();
-        let (results, ready) = mpsc::sync_channel(1);
+        let (results, ready) = mpsc::channel();
         thread::spawn(move || {
             for (id, source) in jobs {
                 if results.send((id, source.load())).is_err() {
@@ -45,10 +70,13 @@ pub(crate) struct Images {
     cell: (u16, u16),
     next_id: u32,
     loader: Option<Loader>,
+    formula_loader: Option<Loader>,
     pending: usize,
-    ids: HashMap<String, u32>,
+    ids: HashMap<Source, u32>,
     pictures: HashMap<u32, Picture>,
-    layout: HashMap<u32, (u16, u16)>,
+    formula_placements: HashMap<(u32, (u16, u16)), u32>,
+    inline: HashMap<Color, InlineFormula>,
+    layout: HashMap<u32, Placement>,
     uploaded: HashMap<u32, (u16, u16)>,
 }
 
@@ -63,9 +91,12 @@ impl Images {
             cell,
             next_id: RandomState::new().hash_one(std::process::id()) as u32,
             loader: None,
+            formula_loader: None,
             pending: 0,
             ids: HashMap::new(),
             pictures: HashMap::new(),
+            formula_placements: HashMap::new(),
+            inline: HashMap::new(),
             layout: HashMap::new(),
             uploaded: HashMap::new(),
         }
@@ -73,44 +104,129 @@ impl Images {
 
     pub(crate) fn reset_document(&mut self) {
         self.loader = None;
+        self.formula_loader = None;
         self.pending = 0;
         self.ids.clear();
         self.pictures.clear();
+        self.formula_placements.clear();
+        self.inline.clear();
         self.layout.clear();
+    }
+
+    fn allocate_id(&mut self) -> u32 {
+        self.next_id = self.next_id % 0xff_ffff + 1;
+        self.next_id
+    }
+
+    fn request(&mut self, source: Source) -> u32 {
+        if let Some(&id) = self.ids.get(&source) {
+            return id;
+        }
+        let id = self.allocate_id();
+        self.ids.insert(source.clone(), id);
+        // Local typesetting should still complete while an HTTP image is waiting for a response.
+        let loader = match source {
+            Source::Formula { .. } => &mut self.formula_loader,
+            _ => &mut self.loader,
+        };
+        if loader
+            .get_or_insert_with(Loader::new)
+            .requests
+            .send((id, source))
+            .is_ok()
+        {
+            self.pending += 1;
+        }
+        id
     }
 
     pub(crate) fn layout(
         &mut self,
         document: Option<&Path>,
-        dest: &str,
+        graphic: Graphic<'_>,
         width: usize,
     ) -> Vec<Line<'static>> {
-        let id = if let Some(&id) = self.ids.get(dest) {
-            id
-        } else {
-            let Some(source) = Source::resolve(document, dest) else {
-                return Vec::new();
-            };
-            self.next_id = self.next_id % 0xff_ffff + 1;
-            let id = self.next_id;
-            self.ids.insert(dest.to_owned(), id);
-            if self
-                .loader
-                .get_or_insert_with(Loader::new)
-                .requests
-                .send((id, source))
-                .is_ok()
-            {
-                self.pending += 1;
+        let source = match graphic {
+            Graphic::Image(dest) => {
+                let Some(source) = Source::resolve(document, dest) else {
+                    return Vec::new();
+                };
+                source
             }
-            id
+            Graphic::InlineMath { tex, color, .. } => Source::Formula {
+                tex: tex.to_owned(),
+                display: false,
+                color,
+            },
+            Graphic::DisplayMath { tex, color } => Source::Formula {
+                tex: tex.trim().to_owned(),
+                display: true,
+                color,
+            },
         };
+        let id = self.request(source);
         let Some(picture) = self.pictures.get(&id) else {
             return Vec::new();
         };
-        let grid = kitty::grid(picture.size, self.cell, width);
-        self.layout.insert(id, grid);
-        kitty::rows(id, grid)
+        let grid = match graphic {
+            Graphic::Image(_) => kitty::grid(picture.size, self.cell, width),
+            _ => math::grid(
+                picture.size,
+                self.cell,
+                width,
+                matches!(graphic, Graphic::DisplayMath { .. }),
+            ),
+        };
+        // The same equation may occur in both a full-width block and a narrower list.
+        let placement_id = if matches!(graphic, Graphic::Image(_)) {
+            id
+        } else if let Some(&placement) = self.formula_placements.get(&(id, grid)) {
+            placement
+        } else {
+            let placement = self.allocate_id();
+            self.formula_placements.insert((id, grid), placement);
+            placement
+        };
+        self.layout
+            .insert(placement_id, Placement { picture: id, grid });
+        let rows = kitty::rows(placement_id, grid);
+        if let Graphic::InlineMath { text, .. } = graphic {
+            let row = &rows[0].spans[0];
+            self.inline.entry(row.style.fg.unwrap()).or_insert_with(|| {
+                let pad = width.saturating_sub(usize::from(grid.0));
+                InlineFormula {
+                    text: format!(" {text} "),
+                    cells: format!(
+                        "{}{}{}",
+                        " ".repeat(pad / 2),
+                        row.content,
+                        " ".repeat(pad - pad / 2)
+                    ),
+                }
+            });
+        }
+        rows
+    }
+
+    /// Math spans carry their image ID in the unused underline color until painted.
+    /// Keeping the text in the document preserves search, copying, TOC titles and link geometry.
+    pub(crate) fn paint_inline(&self, lines: &mut [Line<'static>]) {
+        if self.inline.is_empty() {
+            return;
+        }
+        for span in lines.iter_mut().flat_map(|line| &mut line.spans) {
+            let Some(id) = span.style.underline_color else {
+                continue;
+            };
+            if let Some(formula) = self.inline.get(&id) {
+                span.style.underline_color = None;
+                // A search match or a narrow table cell may show just part of the formula.
+                if span.content == formula.text {
+                    span.content = formula.cells.clone().into();
+                    span.style.fg = Some(id);
+                }
+            }
+        }
     }
 
     pub(crate) fn loading(&self) -> bool {
@@ -118,11 +234,12 @@ impl Images {
     }
 
     pub(crate) fn poll(&mut self) -> bool {
-        let Some(loader) = &self.loader else {
-            return false;
-        };
         let mut changed = false;
-        for (id, picture) in loader.results.try_iter() {
+        for (id, picture) in [&self.loader, &self.formula_loader]
+            .into_iter()
+            .flatten()
+            .flat_map(|loader| loader.results.try_iter())
+        {
             self.pending -= 1;
             if let Some(picture) = picture {
                 self.pictures.insert(id, picture);
@@ -164,14 +281,15 @@ impl Images {
         }
         self.uploaded.retain(|id, _| visible.contains(id));
         for id in visible {
-            let Some(&grid) = self.layout.get(&id) else {
+            let Some(&Placement { picture, grid }) = self.layout.get(&id) else {
                 continue;
             };
             if self.uploaded.get(&id) == Some(&grid) {
                 continue;
             }
             if !self.uploaded.contains_key(&id) {
-                self.transport.upload(out, id, &self.pictures[&id].png)?;
+                self.transport
+                    .upload(out, id, &self.pictures[&picture].png)?;
             }
             self.transport.place(out, id, grid)?;
             self.uploaded.insert(id, grid);

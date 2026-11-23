@@ -301,22 +301,32 @@ pub(super) fn push_mark_span(
     ));
 }
 
-pub(super) fn push_inline_latex_span(
-    spans: &mut Vec<LinkedSpan>,
-    text: &str,
+pub(super) fn inline_latex_span(
+    tex: &str,
     theme: &MarkdownTheme,
-    link_id: Option<LinkId>,
-) {
-    let rendered = latex::to_unicode(text);
-    spans.push(LinkedSpan::new(
-        Span::styled(
-            format!(" {rendered} "),
-            Style::default()
-                .fg(theme.latex_inline_fg)
-                .bg(theme.latex_inline_bg),
-        ),
-        link_id,
-    ));
+    graphics: &mut super::RenderGraphic<'_>,
+) -> Span<'static> {
+    let text = latex::to_unicode(tex);
+    let color = theme.latex_inline_fg;
+    let mut style = Style::default().fg(color).bg(theme.latex_inline_bg);
+    let rows = graphics(
+        crate::images::Graphic::InlineMath {
+            tex,
+            text: &text,
+            color,
+        },
+        super::display_width(&text) + 2,
+    );
+    style.underline_color = rows
+        .first()
+        .and_then(|line| line.spans.first())
+        .and_then(|span| span.style.fg);
+    Span::styled(text, style)
+}
+
+pub(super) fn padded_span(mut span: Span<'static>) -> Span<'static> {
+    span.content = format!(" {} ", span.content).into();
+    span
 }
 
 pub(super) fn push_link_marker(

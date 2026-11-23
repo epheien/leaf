@@ -647,9 +647,9 @@ fn main() -> Result<()> {
             file_mode,
             code_line_numbers,
             keep_soft_breaks,
-            &mut |dest| {
+            &mut |graphic, width| {
                 images.as_mut().map_or_else(Vec::new, |images| {
-                    images.layout(filepath.as_deref(), dest, DEFAULT_RENDER_WIDTH)
+                    images.layout(filepath.as_deref(), graphic, width)
                 })
             },
         )

@@ -189,6 +189,7 @@ pub(super) fn push_heading_lines(
             if span.style.bg.is_some() {
                 style.fg = span.style.fg;
                 style.bg = span.style.bg;
+                style.underline_color = span.style.underline_color;
                 style.sub_modifier = modifier;
             } else if span.style.fg == Some(theme.link_text)
                 || span.style.fg == Some(theme.link_icon)
@@ -361,28 +362,7 @@ pub(super) struct SpecialBlockCtx<'a, F: Fn(&str) -> Vec<Span<'static>>> {
     pub(super) make_spans: F,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn push_special_block_lines<F: Fn(&str) -> Vec<Span<'static>>>(
-    lines: &mut Vec<Line<'static>>,
-    render_width: usize,
-    theme: &MarkdownTheme,
-    blockquote_depth: usize,
-    blockquote_colors: &[Option<Color>],
-    list_stack: &[ListKind],
-    item_stack: &mut [ItemState],
-    ctx: SpecialBlockCtx<'_, F>,
-) -> BlockLayout {
-    let prefix = list_item_prefix(
-        blockquote_depth,
-        list_stack,
-        item_stack,
-        theme,
-        blockquote_colors,
-    );
-    push_special_block_lines_with_prefix(lines, render_width, theme, prefix, ctx)
-}
-
-fn push_special_block_lines_with_prefix<F: Fn(&str) -> Vec<Span<'static>>>(
+fn push_special_block_lines<F: Fn(&str) -> Vec<Span<'static>>>(
     lines: &mut Vec<Line<'static>>,
     render_width: usize,
     theme: &MarkdownTheme,
@@ -515,7 +495,45 @@ pub(super) fn push_latex_block_lines(
     content: &str,
     ctx: EmbeddedBlockCtx<'_>,
     item_stack: &mut [ItemState],
+    graphics: &mut super::RenderGraphic<'_>,
 ) -> BlockLayout {
+    let prefix = list_item_prefix(
+        ctx.blockquote_depth,
+        ctx.list_stack,
+        item_stack,
+        ctx.theme,
+        ctx.blockquote_colors,
+    );
+    let width = ctx
+        .render_width
+        .saturating_sub(super::width::spans_width(&prefix) + 4);
+    let rows = graphics(
+        crate::images::Graphic::DisplayMath {
+            tex: content,
+            color: ctx.theme.latex_block_fg,
+        },
+        width,
+    );
+    if let Some(first) = rows.first().and_then(|line| line.spans.first()) {
+        let style = first.style;
+        let pixels: Vec<&str> = rows
+            .iter()
+            .map(|row| row.spans[0].content.as_ref())
+            .collect();
+        return push_special_block_lines(
+            lines,
+            ctx.render_width,
+            ctx.theme,
+            prefix,
+            SpecialBlockCtx {
+                label: "latex",
+                content_lines: &pixels,
+                show_line_numbers: false,
+                center: false,
+                make_spans: |row| vec![Span::styled(row.to_owned(), style)],
+            },
+        );
+    }
     let rendered = latex::to_unicode(content);
     let all_lines: Vec<&str> = rendered.lines().collect();
     let start = all_lines
@@ -531,10 +549,7 @@ pub(super) fn push_latex_block_lines(
         lines,
         ctx.render_width,
         ctx.theme,
-        ctx.blockquote_depth,
-        ctx.blockquote_colors,
-        ctx.list_stack,
-        item_stack,
+        prefix,
         SpecialBlockCtx {
             label: "latex",
             content_lines: &all_lines[start..end],
@@ -580,7 +595,7 @@ pub(super) fn push_mermaid_block_lines(
         _ => "mermaid".to_string(),
     };
     let content_style = Style::default().fg(ctx.theme.mermaid_block_fg);
-    push_special_block_lines_with_prefix(
+    push_special_block_lines(
         lines,
         ctx.render_width,
         ctx.theme,

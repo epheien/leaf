@@ -190,6 +190,18 @@ Set `LEAF_KITTY_IMAGES=1` if your Kitty-compatible terminal is not recognized.
 Set `LEAF_KITTY_IMAGES=0` to use alt text and skip image loading. Leaf also uses
 alt text in inline mode, with `NO_COLOR` set, or when an image cannot be decoded.
 
+### Math formulas
+
+With Kitty graphics enabled, Leaf typesets `$E = mc^2$` within the surrounding
+text. Use `$$...$$` or a fenced `latex` or `tex` block for a larger equation
+with stacked fractions, roots, matrices, or integral limits. The renderer and
+math font are built into Leaf and work offline. Text-only terminals, `--inline`,
+and unsupported expressions use the Unicode preview. An inline formula that
+must wrap across several lines also uses text. Put it in a display block to
+fit the complete image to the available width.
+
+Try `leaf demo/sources/demo-latex-render.md` to see all three forms.
+
 ## Inline Mode
 
 Render Markdown directly to **stdout** without the interactive TUI:

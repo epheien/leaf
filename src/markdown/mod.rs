@@ -19,6 +19,7 @@ pub(crate) mod width;
 mod wrapping;
 
 pub(crate) use highlight::{highlight_line, highlight_matches_only};
+pub(crate) use latex::to_unicode as math_text;
 pub(crate) use links::{LinkId, LinkSpan};
 pub(crate) use syntax::resolve_syntax;
 use tables::{handle_table_event, start_table, TableBuf};
@@ -28,7 +29,10 @@ pub(crate) use width::{
     build_searchable_lines, display_width, iter_cluster_widths, truncate_display_width,
 };
 
+use crate::images::Graphic;
 use crate::theme::MarkdownTheme;
+
+pub(super) type RenderGraphic<'a> = dyn FnMut(Graphic<'_>, usize) -> Vec<Line<'static>> + 'a;
 use pulldown_cmark::{
     CodeBlockKind, CowStr, Event as MdEvent, HeadingLevel, Options, Parser, Tag, TagEnd,
 };
@@ -65,8 +69,8 @@ pub(crate) use lists::{
 };
 use markers::push_custom_marker_spans;
 use spans::{
-    append_html_style_text, handle_html_tag_event, handle_inline_style_event, inline_text_style,
-    push_inline_code_span, push_inline_latex_span, push_mark_span, HtmlBufferKind, HtmlStyleBuffer,
+    append_html_style_text, handle_html_tag_event, handle_inline_style_event, inline_latex_span,
+    inline_text_style, push_inline_code_span, push_mark_span, HtmlBufferKind, HtmlStyleBuffer,
     HtmlTagOutcome, InlineStyleState,
 };
 
@@ -454,7 +458,7 @@ pub(crate) fn parse_markdown_with_width(
         file_mode,
         code_line_numbers,
         keep_soft_breaks,
-        &mut |_| Vec::new(),
+        &mut |_, _| Vec::new(),
     )
 }
 
@@ -468,7 +472,7 @@ pub(crate) fn parse_markdown_with_images(
     file_mode: bool,
     code_line_numbers: bool,
     keep_soft_breaks: bool,
-    image_rows: &mut impl FnMut(&str) -> Vec<Line<'static>>,
+    graphics: &mut RenderGraphic<'_>,
 ) -> ParseResult {
     let original_src = src;
     let (src, fm_pairs) = frontmatter::extract_frontmatter(src);
@@ -580,7 +584,7 @@ pub(crate) fn parse_markdown_with_images(
         };
         match &ev {
             MdEvent::Start(Tag::Image { dest_url, .. }) => {
-                pending_image_rows.extend(image_rows(dest_url))
+                pending_image_rows.extend(graphics(Graphic::Image(dest_url), render_width))
             }
             MdEvent::Html(raw) => html_block.push_str(raw),
             MdEvent::End(TagEnd::HtmlBlock) => {
@@ -589,7 +593,7 @@ pub(crate) fn parse_markdown_with_images(
                         lines.push(Line::from(alt));
                         state.mark_all_new(lines.len());
                     }
-                    pending_image_rows.extend(image_rows(&src));
+                    pending_image_rows.extend(graphics(Graphic::Image(&src), render_width));
                     state.append_image_rows(&mut lines, &mut pending_image_rows);
                 }
                 html_block.clear();
@@ -601,7 +605,7 @@ pub(crate) fn parse_markdown_with_images(
             {
                 let image = html_images::images(raw).next();
                 if let Some((src, alt)) = image {
-                    pending_image_rows.extend(image_rows(&src));
+                    pending_image_rows.extend(graphics(Graphic::Image(&src), render_width));
                     ev = MdEvent::Text(alt.into());
                 }
             }
@@ -615,6 +619,7 @@ pub(crate) fn parse_markdown_with_images(
                 render_width,
                 &mut link_urls,
                 &mut link_spans,
+                &mut |tex| inline_latex_span(tex, theme_colors, graphics),
             )
         {
             if lines.len() > before {
@@ -740,6 +745,7 @@ pub(crate) fn parse_markdown_with_images(
                             code_line_numbers,
                         },
                         &mut item_stack,
+                        graphics,
                     );
                     code_buf.clear();
                     code_lang.clear();
@@ -1007,7 +1013,10 @@ pub(crate) fn parse_markdown_with_images(
                 }
             }
             MdEvent::InlineMath(text) => {
-                push_inline_latex_span(&mut spans, text.as_ref(), theme_colors, inline.link_id);
+                spans.push(LinkedSpan::new(
+                    spans::padded_span(inline_latex_span(&text, theme_colors, graphics)),
+                    inline.link_id,
+                ));
             }
             MdEvent::DisplayMath(text) => {
                 if !spans.is_empty() {
@@ -1028,6 +1037,7 @@ pub(crate) fn parse_markdown_with_images(
                         code_line_numbers,
                     },
                     &mut item_stack,
+                    graphics,
                 );
                 if !footnotes.is_active() {
                     record_code_block(

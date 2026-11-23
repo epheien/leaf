@@ -136,6 +136,9 @@ pub(super) fn render_content_panel(f: &mut Frame, app: &mut App, area: Rect) {
         }
     }
 
+    if let Some(images) = &app.images {
+        images.paint_inline(&mut visible_lines);
+    }
     app.refresh_screen_geometry(&visible_lines, content_area.width, content_area.height);
     f.render_widget(
         Paragraph::new(visible_lines)

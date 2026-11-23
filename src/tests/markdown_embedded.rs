@@ -17,7 +17,10 @@ fn image_rows_follow_their_block_and_preserve_text_links_and_line_maps() {
         false,
         true,
         false,
-        &mut |dest| {
+        &mut |graphic, _| {
+            let crate::images::Graphic::Image(dest) = graphic else {
+                panic!("expected image")
+            };
             targets.push(dest.to_string());
             vec![ratatui::text::Line::from(format!("image {dest}"))]
         },

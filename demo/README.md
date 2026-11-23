@@ -73,7 +73,7 @@ Source: [demo-search.md](sources/demo-search.md)
 
 ### LaTeX / Math
 
-**leaf** renders mathematical formulas directly in the terminal — a rare feature for a terminal viewer. Inline math with `$...$` and display math with `$$...$$` are converted to Unicode symbols.
+**leaf** renders `$...$` formulas within the text and `$$...$$` formulas on their own lines. Terminals with Kitty graphics display typeset formulas. Text-only output uses Unicode.
 
 Supported: fractions, superscripts, subscripts, Greek letters, roots, and more. Code blocks with `latex` or `tex` language are also rendered.
 

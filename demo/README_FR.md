@@ -73,7 +73,7 @@ Source: [demo-search.md](sources/demo-search.md)
 
 ### LaTeX / Math
 
-**leaf** rend les formules mathématiques directement dans le terminal — une fonctionnalité rare pour un viewer en terminal. Les formules inline avec `$...$` et les formules en bloc avec `$$...$$` sont converties en symboles Unicode.
+**leaf** affiche les formules `$...$` dans le texte et les formules `$$...$$` sur des lignes séparées. Les terminaux compatibles avec le protocole graphique Kitty affichent les formules sous forme d’images. Le mode texte utilise des symboles Unicode.
 
 Supporté : fractions, exposants, indices, lettres grecques, racines, et plus encore. Les blocs de code en langage `latex` ou `tex` sont également rendus.
 

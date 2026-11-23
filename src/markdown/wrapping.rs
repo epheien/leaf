@@ -164,7 +164,7 @@ pub(super) fn push_wrapped_prefixed_lines(
         };
 
         for ch in span.content.chars() {
-            let is_space = ch.is_whitespace();
+            let is_space = ch.is_whitespace() && style.underline_color.is_none();
             if token.is_empty() {
                 token_is_space = is_space;
             } else if token_is_space != is_space {
