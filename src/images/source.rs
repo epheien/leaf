@@ -75,7 +75,10 @@ impl Source {
 
 pub(super) struct Picture {
     pub(super) png: Vec<u8>,
+    /// Original dimensions used for layout.
     pub(super) size: (u32, u32),
+    /// Pixel coordinates for cropping refer to the uploaded PNG, which may be smaller.
+    pub(super) png_size: (u32, u32),
 }
 
 impl Picture {
@@ -95,18 +98,23 @@ impl Picture {
         limits.max_alloc = Some(128 * 1024 * 1024);
         reader.limits(limits);
         let image = reader.decode().ok()?;
-        let png = if format == ImageFormat::Png && w <= 1600 && h <= 1600 {
+        let image = if w > 1600 || h > 1600 {
+            image.thumbnail(1600, 1600)
+        } else {
+            image
+        };
+        let png_size = (image.width(), image.height());
+        let png = if format == ImageFormat::Png && png_size == (w, h) {
             bytes
         } else {
-            let image = if w > 1600 || h > 1600 {
-                image.thumbnail(1600, 1600)
-            } else {
-                image
-            };
             let mut png = io::Cursor::new(Vec::new());
             image.write_to(&mut png, ImageFormat::Png).ok()?;
             png.into_inner()
         };
-        Some(Picture { png, size: (w, h) })
+        Some(Picture {
+            png,
+            size: (w, h),
+            png_size,
+        })
     }
 }

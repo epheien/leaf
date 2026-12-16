@@ -183,6 +183,8 @@ JPEG, GIF and WebP. Animated images display their first frame.
   `set -g allow-passthrough on` in `~/.tmux.conf`. Apply the change to an
   existing session with `tmux source-file ~/.tmux.conf`.
 - **Herdr** displays Kitty graphics by default with a compatible outer terminal.
+  Leaf moves and crops images as you scroll and keeps a small cache of recent
+  images to reduce repeat transfers over SSH.
   If you previously disabled graphics in the Herdr TUI, set `kitty_graphics = true`
   under `[terminal]` in the Herdr configuration and reattach the client.
 

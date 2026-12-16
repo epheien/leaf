@@ -1,3 +1,4 @@
+mod herdr;
 mod kitty;
 mod math;
 mod source;
@@ -64,9 +65,17 @@ impl Loader {
     }
 }
 
-/// Image data belongs to one document. Only visible virtual placements occupy terminal memory.
+enum Renderer {
+    Virtual {
+        transport: Transport,
+        uploaded: HashMap<u32, (u16, u16)>,
+    },
+    Herdr(herdr::Renderer),
+}
+
+/// Keep terminal state across document changes so the next frame can free old uploads.
 pub(crate) struct Images {
-    transport: Transport,
+    renderer: Renderer,
     cell: (u16, u16),
     next_id: u32,
     loader: Option<Loader>,
@@ -77,7 +86,6 @@ pub(crate) struct Images {
     formula_placements: HashMap<(u32, (u16, u16)), u32>,
     inline: HashMap<Color, InlineFormula>,
     layout: HashMap<u32, Placement>,
-    uploaded: HashMap<u32, (u16, u16)>,
 }
 
 impl Images {
@@ -86,8 +94,15 @@ impl Images {
     }
 
     fn new(transport: Transport, cell: (u16, u16)) -> Self {
+        let renderer = match transport {
+            Transport::Herdr => Renderer::Herdr(herdr::Renderer::default()),
+            Transport::Direct | Transport::Tmux => Renderer::Virtual {
+                transport,
+                uploaded: HashMap::new(),
+            },
+        };
         Self {
-            transport,
+            renderer,
             cell,
             next_id: RandomState::new().hash_one(std::process::id()) as u32,
             loader: None,
@@ -98,7 +113,6 @@ impl Images {
             formula_placements: HashMap::new(),
             inline: HashMap::new(),
             layout: HashMap::new(),
-            uploaded: HashMap::new(),
         }
     }
 
@@ -233,6 +247,10 @@ impl Images {
         self.pending != 0
     }
 
+    pub(crate) fn has_herdr_graphics(&self) -> bool {
+        matches!(self.renderer, Renderer::Herdr(_)) && !self.layout.is_empty()
+    }
+
     pub(crate) fn poll(&mut self) -> bool {
         let mut changed = false;
         for (id, picture) in [&self.loader, &self.formula_loader]
@@ -256,8 +274,17 @@ impl Images {
         changed
     }
 
-    pub(crate) fn present(&mut self, buffer: &Buffer, out: &mut impl Write) -> io::Result<()> {
-        if self.layout.is_empty() && self.uploaded.is_empty() {
+    pub(crate) fn present(&mut self, buffer: &mut Buffer, out: &mut impl Write) -> io::Result<()> {
+        let (transport, uploaded) = match &mut self.renderer {
+            Renderer::Herdr(renderer) => {
+                return renderer.present(buffer, &self.layout, &self.pictures, out);
+            }
+            Renderer::Virtual {
+                transport,
+                uploaded,
+            } => (*transport, uploaded),
+        };
+        if self.layout.is_empty() && uploaded.is_empty() {
             return Ok(());
         }
         let visible: HashSet<u32> = buffer
@@ -274,34 +301,41 @@ impl Images {
                 }
             })
             .collect();
-        for &id in self.uploaded.keys() {
+        for &id in uploaded.keys() {
             if !visible.contains(&id) {
-                self.transport.delete(out, id)?;
+                transport.delete(out, id)?;
             }
         }
-        self.uploaded.retain(|id, _| visible.contains(id));
+        uploaded.retain(|id, _| visible.contains(id));
         for id in visible {
             let Some(&Placement { picture, grid }) = self.layout.get(&id) else {
                 continue;
             };
-            if self.uploaded.get(&id) == Some(&grid) {
+            if uploaded.get(&id) == Some(&grid) {
                 continue;
             }
-            if !self.uploaded.contains_key(&id) {
-                self.transport
-                    .upload(out, id, &self.pictures[&picture].png)?;
+            if !uploaded.contains_key(&id) {
+                transport.upload(out, id, &self.pictures[&picture].png)?;
             }
-            self.transport.place(out, id, grid)?;
-            self.uploaded.insert(id, grid);
+            transport.place(out, id, grid)?;
+            uploaded.insert(id, grid);
         }
         out.flush()
     }
 
     pub(crate) fn clear_terminal(&mut self, out: &mut impl Write) -> io::Result<()> {
-        for &id in self.uploaded.keys() {
-            self.transport.delete(out, id)?;
+        match &mut self.renderer {
+            Renderer::Herdr(renderer) => renderer.clear(out),
+            Renderer::Virtual {
+                transport,
+                uploaded,
+            } => {
+                for &id in uploaded.keys() {
+                    transport.delete(out, id)?;
+                }
+                uploaded.clear();
+                out.flush()
+            }
         }
-        self.uploaded.clear();
-        out.flush()
     }
 }

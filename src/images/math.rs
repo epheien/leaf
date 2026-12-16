@@ -31,6 +31,7 @@ pub(super) fn render(tex: &str, display: bool, color: Color) -> Option<Picture> 
     Some(Picture {
         png: render_png(&tree, font, &options).ok()?,
         size: (w, h),
+        png_size: (w, h),
     })
 }
 

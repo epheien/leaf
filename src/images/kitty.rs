@@ -30,6 +30,7 @@ const MARKS: &[u16] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Transport {
     Direct,
+    Herdr,
     Tmux,
 }
 
@@ -74,6 +75,8 @@ impl Transport {
             }
             supported |= fields.next().is_some_and(known);
             supported.then_some(Self::Tmux)
+        } else if herdr {
+            Some(Self::Herdr)
         } else {
             supported.then_some(Self::Direct)
         }
@@ -82,7 +85,7 @@ impl Transport {
     fn command(self, out: &mut impl Write, body: &str) -> io::Result<()> {
         // The only ESC bytes in our APC are its opening and closing delimiters.
         match self {
-            Self::Direct => write!(out, "\x1b_G{body}\x1b\\"),
+            Self::Direct | Self::Herdr => write!(out, "\x1b_G{body}\x1b\\"),
             Self::Tmux => write!(out, "\x1bPtmux;\x1b\x1b_G{body}\x1b\x1b\\\x1b\\"),
         }
     }
@@ -117,6 +120,17 @@ impl Transport {
     pub(super) fn delete(self, out: &mut impl Write, id: u32) -> io::Result<()> {
         self.command(out, &format!("a=d,d=I,q=2,i={id}"))
     }
+}
+
+/// Recover the source column and row after wrapping and popup clipping.
+pub(super) fn coordinates(symbol: &str) -> Option<(u16, u16)> {
+    let mut marks = symbol.strip_prefix(PLACEHOLDER)?.chars();
+    let mut index = || {
+        let mark = u16::try_from(marks.next()?).ok()?;
+        MARKS.binary_search(&mark).ok().map(|i| i as u16)
+    };
+    let row = index()?;
+    Some((index()?, row))
 }
 
 pub(super) fn cell_pixels() -> (u16, u16) {

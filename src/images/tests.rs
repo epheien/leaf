@@ -34,17 +34,30 @@ fn decodes_supported_formats_and_skips_invalid_images() {
 }
 
 #[test]
+fn thumbnail_keeps_original_layout_size_and_reports_uploaded_pixels() {
+    let mut bytes = Cursor::new(Vec::new());
+    DynamicImage::new_rgb8(3200, 32)
+        .write_to(&mut bytes, ImageFormat::Png)
+        .unwrap();
+    let picture = Picture::decode(bytes.into_inner()).unwrap();
+    assert_eq!(picture.size, (3200, 32));
+    assert_eq!(picture.png_size, (1600, 16));
+    let png = image::load_from_memory(&picture.png).unwrap();
+    assert_eq!((png.width(), png.height()), picture.png_size);
+}
+
+#[test]
 fn uploads_protocol_sized_chunks_and_escapes_each_apc_for_tmux() {
     let data = vec![0; 3073];
     let chunk1 = format!("a=t,t=d,f=100,i=7,q=2,m=1;{}", "A".repeat(4096));
     let chunk2 = "q=2,m=0;AA==";
-    for transport in [Transport::Direct, Transport::Tmux] {
+    for transport in [Transport::Direct, Transport::Herdr, Transport::Tmux] {
         let mut bytes = Vec::new();
         transport.upload(&mut bytes, 7, &data).unwrap();
         let expected: String = [chunk1.as_str(), chunk2]
             .into_iter()
             .map(|body| match transport {
-                Transport::Direct => format!("\x1b_G{body}\x1b\\"),
+                Transport::Direct | Transport::Herdr => format!("\x1b_G{body}\x1b\\"),
                 Transport::Tmux => format!("\x1bPtmux;\x1b\x1b_G{body}\x1b\x1b\\\x1b\\"),
             })
             .collect();
@@ -58,6 +71,7 @@ fn visible_placements_survive_redraw_resize_and_document_replacement() {
     let picture = Picture {
         png: vec![1, 2, 3],
         size: (128, 64),
+        png_size: (128, 64),
     };
     let id = 0x010203;
     images.ids.insert(Source::File("test.png".into()), id);
@@ -71,20 +85,20 @@ fn visible_placements_survive_redraw_resize_and_document_replacement() {
     assert_eq!(frame[(1, 0)].fg, Color::Rgb(1, 2, 3));
     assert_eq!(frame[(1, 0)].symbol(), "\u{10eeee}\u{030d}\u{030d}");
     let mut commands = Vec::new();
-    images.present(&frame, &mut commands).unwrap();
+    images.present(&mut frame, &mut commands).unwrap();
     let first = std::str::from_utf8(&commands).unwrap();
     assert!(first.contains("a=t,") && first.contains("c=8,r=2"));
     commands.clear();
-    images.present(&frame, &mut commands).unwrap();
+    images.present(&mut frame, &mut commands).unwrap();
     assert!(commands.is_empty());
     images.layout(None, Graphic::Image("test.png"), 4);
-    images.present(&frame, &mut commands).unwrap();
+    images.present(&mut frame, &mut commands).unwrap();
     let resized = std::str::from_utf8(&commands).unwrap();
     assert!(!resized.contains("a=t,") && resized.contains("c=4,r=1"));
     commands.clear();
     images.reset_document();
     frame.reset();
-    images.present(&frame, &mut commands).unwrap();
+    images.present(&mut frame, &mut commands).unwrap();
     assert_eq!(commands, b"\x1b_Ga=d,d=I,q=2,i=66051\x1b\\");
 }
 
@@ -193,4 +207,130 @@ Unknown $\unknownLeaf{x}$.
         app.run_search();
         assert_eq!(app.search_match_count(), 1, "{query}");
     }
+}
+
+fn herdr_chart(images: &mut Images, id: u32) -> Vec<Line<'static>> {
+    let path = format!("{id}.png");
+    images.ids.insert(Source::File(path.clone().into()), id);
+    images.pictures.insert(
+        id,
+        Picture {
+            png: vec![1, 2, 3],
+            size: (3200, 3200),
+            png_size: (1600, 1600),
+        },
+    );
+    images.layout(None, Graphic::Image(&path), 8)
+}
+
+fn present(images: &mut Images, buffer: &mut Buffer) -> String {
+    let mut out = Vec::new();
+    images.present(buffer, &mut out).unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+#[test]
+fn herdr_scroll_reuses_one_placement_and_crops_the_uploaded_thumbnail() {
+    let mut images = Images::new(Transport::Herdr, (8, 16));
+    let lines = herdr_chart(&mut images, 7);
+    let mut frame = Buffer::empty(Rect::new(0, 0, 12, 3));
+    let draw = |frame: &mut Buffer, start: usize| {
+        frame.set_line(2, 1, &lines[start], 8);
+        frame.set_line(2, 2, &lines[start + 1], 8);
+    };
+    draw(&mut frame, 0);
+    let first = present(&mut images, &mut frame);
+    assert_eq!(first.matches("a=t,").count(), 1);
+    assert_eq!(first.matches("a=p,").count(), 1);
+    assert!(first.contains("\x1b[2;3H\x1b_Ga=p,q=2,C=1,i=7,p=1,x=0,y=0,w=1600,h=800,c=8,r=2"));
+    assert!(frame.content.iter().all(|cell| cell.symbol() == " "));
+    draw(&mut frame, 0);
+    assert!(present(&mut images, &mut frame).is_empty());
+
+    draw(&mut frame, 1);
+    let moved = present(&mut images, &mut frame);
+    assert!(moved.contains("i=7,p=1,x=0,y=400,w=1600,h=800,c=8,r=2"));
+    assert!(!moved.contains("a=t,") && !moved.contains("a=d,"));
+
+    frame.reset();
+    assert_eq!(
+        present(&mut images, &mut frame),
+        "\x1b_Ga=d,d=i,q=2,i=7,p=1\x1b\\"
+    );
+    draw(&mut frame, 0);
+    let back = present(&mut images, &mut frame);
+    assert!(back.contains("a=p,") && !back.contains("a=t,"));
+    frame.reset();
+    present(&mut images, &mut frame);
+    images.reset_document();
+    assert_eq!(
+        present(&mut images, &mut frame),
+        "\x1b_Ga=d,d=I,q=2,i=7\x1b\\"
+    );
+}
+
+#[test]
+fn herdr_clips_around_overlays_and_removes_only_obsolete_placements() {
+    let mut images = Images::new(Transport::Herdr, (8, 16));
+    let lines = herdr_chart(&mut images, 42);
+    let mut frame = Buffer::empty(Rect::new(0, 0, 16, 2));
+    for y in 0..2 {
+        let line = &lines[usize::from(y)];
+        frame.set_line(0, y, line, 8);
+        frame.set_line(8, y, line, 8);
+    }
+    let mut covered = frame.clone();
+    for y in 0..2 {
+        covered.set_string(2, y, "menu", ratatui::style::Style::default());
+    }
+    let split = present(&mut images, &mut covered);
+    assert_eq!(covered[(2, 0)].symbol(), "m");
+    assert_eq!(split.matches("a=t,").count(), 1);
+    assert_eq!(split.matches("a=p,").count(), 3);
+    assert!(split.contains("p=1,x=0,y=0,w=400,h=800,c=2,r=2"));
+    assert!(split.contains("p=2,x=1200,y=0,w=400,h=800,c=2,r=2"));
+    assert!(split.contains("p=3,x=0,y=0,w=1600,h=800,c=8,r=2"));
+    let restored = present(&mut images, &mut frame);
+    assert!(restored.contains("a=d,d=i,q=2,i=42,p=3"));
+    assert_eq!(restored.matches("a=p,").count(), 2);
+    assert!(!restored.contains("a=t,"));
+}
+
+#[test]
+fn herdr_can_release_an_upload_when_placing_it_fails() {
+    let mut images = Images::new(Transport::Herdr, (8, 16));
+    let chart = herdr_chart(&mut images, 7);
+    let mut frame = Buffer::empty(Rect::new(0, 0, 8, 1));
+    frame.set_line(0, 0, &chart[0], 8);
+
+    // Allow the upload to finish, then simulate a write failure on the placement.
+    let mut bytes = Vec::new();
+    Transport::Herdr.upload(&mut bytes, 7, &[1, 2, 3]).unwrap();
+    let err = images
+        .present(&mut frame, &mut bytes.as_mut_slice())
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::WriteZero);
+    bytes.clear();
+    images.clear_terminal(&mut bytes).unwrap();
+    assert_eq!(bytes, b"\x1b_Ga=d,d=I,q=2,i=7\x1b\\");
+}
+
+#[test]
+fn herdr_evicts_old_charts_and_clears_active_and_cached_images() {
+    let mut images = Images::new(Transport::Herdr, (8, 16));
+    let mut frame = Buffer::empty(Rect::new(0, 0, 8, 1));
+    for id in 1..=4 {
+        let chart = herdr_chart(&mut images, id);
+        frame.set_line(0, 0, &chart[0], 8);
+        let out = present(&mut images, &mut frame);
+        assert_eq!(out.contains("d=I,q=2,i=1"), id == 4);
+    }
+    let mut out = Vec::new();
+    images.clear_terminal(&mut out).unwrap();
+    let deletes = String::from_utf8(out).unwrap();
+    assert_eq!(deletes.matches("a=d,d=I").count(), 3);
+    for id in 2..=4 {
+        assert!(deletes.contains(&format!("i={id}\x1b\\")));
+    }
+    assert!(present(&mut images, &mut frame).is_empty());
 }

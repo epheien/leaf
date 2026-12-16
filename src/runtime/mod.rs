@@ -9,7 +9,7 @@ use crate::{
     render::{ui, CONTENT_HORIZONTAL_PADDING, SCROLLBAR_WIDTH},
 };
 use anyhow::Result;
-use crossterm::event::{self, poll, Event, KeyEventKind, MouseEventKind};
+use crossterm::event::{self, poll, Event, KeyCode, KeyEventKind, MouseEventKind};
 use ratatui::{backend::CrosstermBackend, Terminal};
 use std::{
     fs::OpenOptions,
@@ -38,6 +38,39 @@ const HISTORY_FLASH_DURATION: Duration = Duration::from_millis(FLASH_DURATION_MS
 const COPY_HIGHLIGHT_DURATION: Duration = Duration::from_millis(COPY_HIGHLIGHT_DURATION_MS);
 const DOUBLE_CLICK_THRESHOLD: Duration = Duration::from_millis(400);
 const MOUSE_SCROLL_STEP: usize = 3;
+const MAX_SCROLL_BATCH: usize = 32;
+// Crossterm's use-dev-tty reader skips even buffered events with a zero timeout.
+const SCROLL_POLL: Duration = if cfg!(target_os = "macos") {
+    Duration::from_micros(50)
+} else {
+    Duration::ZERO
+};
+
+fn is_document_scroll(app: &App, input: &Event) -> bool {
+    if app.mode() != AppMode::Document
+        || app.is_popup_open()
+        || app.is_history_picker_open()
+        || app.is_search_mode()
+        || app.is_goto_line_mode()
+    {
+        return false;
+    }
+    match input {
+        Event::Mouse(mouse) => matches!(
+            mouse.kind,
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+        ),
+        Event::Key(key) => {
+            should_handle_key(key.kind)
+                && key.modifiers.is_empty()
+                && matches!(
+                    key.code,
+                    KeyCode::Up | KeyCode::Down | KeyCode::Char('j' | 'k')
+                )
+        }
+        _ => false,
+    }
+}
 
 pub(crate) fn should_handle_key(kind: KeyEventKind) -> bool {
     !matches!(kind, KeyEventKind::Release)
@@ -118,6 +151,7 @@ pub(crate) fn run(
     const RESIZE_DEBOUNCE: Duration = Duration::from_millis(120);
     const PICKER_LOAD_POLL_INTERVAL: Duration = Duration::from_millis(50);
     let mut needs_redraw = !initial_draw_done;
+    let mut scroll_events = 0;
     let mut pending_resize: Option<Instant> = None;
     let mut last_title_filename: Option<String> = app.title_filename().map(str::to_string);
     sync_render_width(terminal, app, ss, themes)?;
@@ -146,9 +180,22 @@ pub(crate) fn run(
             last_title_filename = current_title_filename.map(str::to_string);
         }
 
-        if needs_redraw {
+        // SSH can deliver a burst of wheel ticks or repeated keys together.
+        // Apply each in order, but paint only the last frame of a bounded burst.
+        // Draw before a click so hit testing uses the latest screen geometry.
+        let queued = if (1..MAX_SCROLL_BATCH).contains(&scroll_events) && poll(SCROLL_POLL)? {
+            Some(event::read()?)
+        } else {
+            None
+        };
+        if needs_redraw
+            && !queued
+                .as_ref()
+                .is_some_and(|input| is_document_scroll(app, input))
+        {
             draw_document(terminal, app)?;
             needs_redraw = false;
+            scroll_events = 0;
         }
 
         let flash_timeout = app
@@ -213,14 +260,20 @@ pub(crate) fn run(
         .min()
         .unwrap_or(Duration::MAX);
 
-        let event_available = if poll_timeout == Duration::MAX {
+        let event_available = if queued.is_some() || poll_timeout == Duration::MAX {
             true
         } else {
             poll(poll_timeout)?
         };
 
         if event_available {
-            match event::read()? {
+            let input = queued.map_or_else(event::read, Ok)?;
+            let batch_scroll = app
+                .images
+                .as_ref()
+                .is_some_and(crate::images::Images::has_herdr_graphics)
+                && is_document_scroll(app, &input);
+            match input {
                 Event::Key(key) => {
                     if app.debug_input_enabled() {
                         debug_log(
@@ -283,6 +336,9 @@ pub(crate) fn run(
                     pending_resize = Some(Instant::now());
                 }
                 _ => {}
+            }
+            if batch_scroll && needs_redraw {
+                scroll_events += 1;
             }
         }
 
@@ -437,7 +493,7 @@ fn effective_render_width_for_app(area_width: u16, app: &App) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::effective_render_width_for_app;
+    use super::{effective_render_width_for_app, is_document_scroll};
     use crate::{
         app::{App, AppMode},
         markdown::toc::TocEntry,
@@ -458,6 +514,38 @@ mod tests {
             None,
             None,
         )
+    }
+
+    #[test]
+    fn only_document_navigation_can_defer_a_redraw() {
+        use crossterm::event::{
+            Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        };
+
+        let mut app = app_with_toc();
+        let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        let mouse = |kind| {
+            Event::Mouse(MouseEvent {
+                kind,
+                column: 2,
+                row: 3,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        let down = key(KeyCode::Down);
+        assert!(is_document_scroll(&app, &down));
+        assert!(is_document_scroll(&app, &mouse(MouseEventKind::ScrollUp)));
+        assert!(!is_document_scroll(
+            &app,
+            &mouse(MouseEventKind::Down(MouseButton::Left))
+        ));
+        assert!(!is_document_scroll(&app, &key(KeyCode::Char('q'))));
+
+        app.install_loaded_history_picker(Vec::new());
+        assert!(!is_document_scroll(&app, &down));
+        app.close_history_picker();
+        app.begin_search();
+        assert!(!is_document_scroll(&app, &key(KeyCode::Char('j'))));
     }
 
     #[test]
