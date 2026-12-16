@@ -4,19 +4,21 @@ mod math;
 mod source;
 #[cfg(test)]
 mod tests;
+mod uploads;
 
 use kitty::Transport;
 pub(crate) use kitty::PLACEHOLDER;
 use ratatui::{buffer::Buffer, style::Color, text::Line};
 use source::{Picture, Source};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     hash::{BuildHasher, RandomState},
     io::{self, Write},
     path::Path,
     sync::mpsc::{self, Receiver, Sender},
     thread,
 };
+use uploads::Uploads;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Graphic<'a> {
@@ -66,10 +68,7 @@ impl Loader {
 }
 
 enum Renderer {
-    Virtual {
-        transport: Transport,
-        uploaded: HashMap<u32, (u16, u16)>,
-    },
+    Virtual(Uploads<(u16, u16)>),
     Herdr(herdr::Renderer),
 }
 
@@ -95,11 +94,8 @@ impl Images {
 
     fn new(transport: Transport, cell: (u16, u16)) -> Self {
         let renderer = match transport {
-            Transport::Herdr => Renderer::Herdr(herdr::Renderer::default()),
-            Transport::Direct | Transport::Tmux => Renderer::Virtual {
-                transport,
-                uploaded: HashMap::new(),
-            },
+            Transport::Herdr => Renderer::Herdr(herdr::Renderer::new()),
+            Transport::Direct | Transport::Tmux => Renderer::Virtual(Uploads::new(transport)),
         };
         Self {
             renderer,
@@ -247,8 +243,12 @@ impl Images {
         self.pending != 0
     }
 
-    pub(crate) fn has_herdr_graphics(&self) -> bool {
-        matches!(self.renderer, Renderer::Herdr(_)) && !self.layout.is_empty()
+    pub(crate) fn should_batch_scroll(&self) -> bool {
+        !self.layout.is_empty()
+            && match &self.renderer {
+                Renderer::Herdr(_) => true,
+                Renderer::Virtual(uploads) => uploads.transport == Transport::Tmux,
+            }
     }
 
     pub(crate) fn poll(&mut self) -> bool {
@@ -275,50 +275,37 @@ impl Images {
     }
 
     pub(crate) fn present(&mut self, buffer: &mut Buffer, out: &mut impl Write) -> io::Result<()> {
-        let (transport, uploaded) = match &mut self.renderer {
+        let uploads = match &mut self.renderer {
             Renderer::Herdr(renderer) => {
                 return renderer.present(buffer, &self.layout, &self.pictures, out);
             }
-            Renderer::Virtual {
-                transport,
-                uploaded,
-            } => (*transport, uploaded),
+            Renderer::Virtual(uploads) => uploads,
         };
-        if self.layout.is_empty() && uploaded.is_empty() {
+        if self.layout.is_empty() && uploads.placements.is_empty() {
             return Ok(());
         }
-        let visible: HashSet<u32> = buffer
-            .content
-            .iter()
-            .filter_map(|cell| {
-                if !cell.symbol().starts_with(kitty::PLACEHOLDER) {
-                    return None;
+        // Virtual placements are invisible without their placeholders. Let tmux
+        // position those cells, including when a pane moves or is partly clipped.
+        let mut visible = HashMap::new();
+        let mut last_image = None;
+        for cell in &buffer.content {
+            if !cell.symbol().starts_with(kitty::PLACEHOLDER) || last_image == Some(cell.fg) {
+                continue;
+            }
+            if let Color::Rgb(r, g, b) = cell.fg {
+                last_image = Some(cell.fg);
+                let id = u32::from_be_bytes([0, r, g, b]);
+                if let Some(placement) = self.layout.get(&id) {
+                    visible.insert(id, placement.grid);
                 }
-                if let Color::Rgb(r, g, b) = cell.fg {
-                    Some(u32::from_be_bytes([0, r, g, b]))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        for &id in uploaded.keys() {
-            if !visible.contains(&id) {
-                transport.delete(out, id)?;
             }
         }
-        uploaded.retain(|id, _| visible.contains(id));
-        for id in visible {
-            let Some(&Placement { picture, grid }) = self.layout.get(&id) else {
-                continue;
-            };
-            if uploaded.get(&id) == Some(&grid) {
-                continue;
+        uploads.prepare(&visible, &self.layout, &self.pictures, out)?;
+        for (id, grid) in visible {
+            if uploads.placements.get(&id) != Some(&grid) {
+                uploads.transport.place(out, id, grid)?;
+                uploads.placements.insert(id, grid);
             }
-            if !uploaded.contains_key(&id) {
-                transport.upload(out, id, &self.pictures[&picture].png)?;
-            }
-            transport.place(out, id, grid)?;
-            uploaded.insert(id, grid);
         }
         out.flush()
     }
@@ -326,16 +313,7 @@ impl Images {
     pub(crate) fn clear_terminal(&mut self, out: &mut impl Write) -> io::Result<()> {
         match &mut self.renderer {
             Renderer::Herdr(renderer) => renderer.clear(out),
-            Renderer::Virtual {
-                transport,
-                uploaded,
-            } => {
-                for &id in uploaded.keys() {
-                    transport.delete(out, id)?;
-                }
-                uploaded.clear();
-                out.flush()
-            }
+            Renderer::Virtual(uploads) => uploads.clear(out),
         }
     }
 }

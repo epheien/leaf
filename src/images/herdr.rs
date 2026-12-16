@@ -2,24 +2,16 @@
 //! Send one regular Kitty placement per visible rectangle instead. Scrolling
 //! can then move or crop it by reusing the same image and placement IDs.
 
-use super::{kitty, Picture, Placement, Transport};
+use super::{kitty, Picture, Placement, Transport, Uploads};
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 use std::{
-    collections::{hash_map::Entry, HashMap, VecDeque},
+    collections::HashMap,
     io::{self, Write},
 };
 
-// Include visible images in the pixel budget, but only evict offscreen ones.
-// The count limit also bounds the number of small formulas cached in the pane.
-const CACHE_PIXELS: u64 = 8_000_000;
-const MAX_IDLE: usize = 8;
-
-#[derive(Default)]
 pub(super) struct Renderer {
     area: Rect,
-    uploads: HashMap<u32, Vec<Region>>,
-    /// Offscreen uploads in eviction order. Their region lists are empty.
-    idle: VecDeque<u32>,
+    uploads: Uploads<Vec<Region>>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -104,13 +96,15 @@ fn regions(buffer: &mut Buffer, layout: &HashMap<u32, Placement>) -> HashMap<u32
 }
 
 impl Renderer {
-    pub(super) fn clear(&mut self, out: &mut impl Write) -> io::Result<()> {
-        for &id in self.uploads.keys() {
-            Transport::Herdr.delete(out, id)?;
+    pub(super) fn new() -> Self {
+        Self {
+            area: Rect::default(),
+            uploads: Uploads::new(Transport::Herdr),
         }
-        self.uploads.clear();
-        self.idle.clear();
-        out.flush()
+    }
+
+    pub(super) fn clear(&mut self, out: &mut impl Write) -> io::Result<()> {
+        self.uploads.clear(out)
     }
 
     pub(super) fn present(
@@ -120,53 +114,25 @@ impl Renderer {
         pictures: &HashMap<u32, Picture>,
         out: &mut impl Write,
     ) -> io::Result<()> {
-        // Ratatui clears the screen on resize. A new document also invalidates
-        // every upload, including images that were scrolled out of view.
-        if self.area != buffer.area || self.uploads.keys().any(|id| !layout.contains_key(id)) {
+        // Ratatui clears the screen on resize.
+        if self.area != buffer.area {
             self.clear(out)?;
             self.area = buffer.area;
         }
-        if layout.is_empty() {
+        if layout.is_empty() && self.uploads.placements.is_empty() {
             return Ok(());
         }
-
-        let next = regions(buffer, layout);
-        for (&id, old) in &mut self.uploads {
-            let count = next.get(&id).map_or(0, Vec::len);
-            for p in count + 1..=old.len() {
+        let mut next = regions(buffer, layout);
+        self.uploads.prepare(&next, layout, pictures, out)?;
+        for (&id, old) in &mut self.uploads.placements {
+            let parts = next.remove(&id).unwrap_or_default();
+            if *old == parts {
+                continue;
+            }
+            for p in parts.len() + 1..=old.len() {
                 write!(out, "\x1b_Ga=d,d=i,q=2,i={id},p={p}\x1b\\")?;
             }
-            if count == 0 && !old.is_empty() {
-                old.clear();
-                self.idle.push_back(id);
-            }
-        }
-        self.idle.retain(|id| !next.contains_key(id));
-        let picture = |id: &u32| &pictures[&layout[id].picture];
-        let pixels = |id: &u32| {
-            let (w, h) = picture(id).png_size;
-            u64::from(w) * u64::from(h)
-        };
-        let mut total = next.keys().chain(&self.idle).map(pixels).sum::<u64>();
-        while self.idle.len() > MAX_IDLE || total > CACHE_PIXELS {
-            let Some(id) = self.idle.pop_front() else {
-                break;
-            };
-            Transport::Herdr.delete(out, id)?;
-            self.uploads.remove(&id);
-            total -= pixels(&id);
-        }
-
-        for (id, parts) in next {
-            let picture = picture(&id);
-            let old = match self.uploads.entry(id) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => {
-                    Transport::Herdr.upload(out, id, &picture.png)?;
-                    // Track it before placing so cleanup still works on a write failure.
-                    entry.insert(Vec::new())
-                }
-            };
+            let picture = &pictures[&layout[&id].picture];
             for (i, part) in parts.iter().enumerate() {
                 if old.get(i) != Some(part) {
                     part.place(out, id, i + 1, picture.png_size)?;

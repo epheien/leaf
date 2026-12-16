@@ -209,7 +209,7 @@ Unknown $\unknownLeaf{x}$.
     }
 }
 
-fn herdr_chart(images: &mut Images, id: u32) -> Vec<Line<'static>> {
+fn chart_rows(images: &mut Images, id: u32) -> Vec<Line<'static>> {
     let path = format!("{id}.png");
     images.ids.insert(Source::File(path.clone().into()), id);
     images.pictures.insert(
@@ -230,9 +230,126 @@ fn present(images: &mut Images, buffer: &mut Buffer) -> String {
 }
 
 #[test]
+fn tmux_keeps_the_virtual_placement_until_resize_or_document_change() {
+    let mut images = Images::new(Transport::Tmux, (8, 16));
+    assert!(!images.should_batch_scroll());
+    let lines = chart_rows(&mut images, 7);
+    assert!(images.should_batch_scroll());
+    let mut frame = Buffer::empty(Rect::new(0, 0, 10, 1));
+    frame.set_line(1, 0, &lines[0], 8);
+    let original = frame.clone();
+    let first = present(&mut images, &mut frame);
+    assert_eq!(frame, original, "tmux must retain the placeholder cells");
+    assert_eq!(first.matches("a=t,").count(), 1);
+    assert!(first.contains("\x1bPtmux;\x1b\x1b_Ga=p,U=1,q=2,i=7,p=1,c=8,r=4\x1b\x1b\\\x1b\\"));
+
+    frame.reset();
+    assert!(present(&mut images, &mut frame).is_empty());
+    frame.set_line(2, 0, &lines[2], 8);
+    assert!(present(&mut images, &mut frame).is_empty());
+
+    frame.reset();
+    assert!(present(&mut images, &mut frame).is_empty());
+    let smaller = images.layout(None, Graphic::Image("7.png"), 4);
+    frame.set_line(1, 0, &smaller[0], 4);
+    assert_eq!(
+        present(&mut images, &mut frame),
+        "\x1bPtmux;\x1b\x1b_Ga=p,U=1,q=2,i=7,p=1,c=4,r=2\x1b\x1b\\\x1b\\"
+    );
+
+    frame.reset();
+    assert!(present(&mut images, &mut frame).is_empty());
+    images.reset_document();
+    assert_eq!(
+        present(&mut images, &mut frame),
+        "\x1bPtmux;\x1b\x1b_Ga=d,d=I,q=2,i=7\x1b\x1b\\\x1b\\"
+    );
+}
+
+#[test]
+fn tmux_evicts_the_least_recently_visible_upload_and_reloads_it_on_demand() {
+    let mut images = Images::new(Transport::Tmux, (8, 16));
+    let mut frame = Buffer::empty(Rect::new(0, 0, 8, 1));
+    let mut show = |id| {
+        let chart = chart_rows(&mut images, id);
+        frame.set_line(0, 0, &chart[0], 8);
+        present(&mut images, &mut frame)
+    };
+    for id in 1..=3 {
+        assert!(show(id).contains("a=t,"));
+    }
+    assert!(show(1).is_empty());
+    let fourth = show(4);
+    assert!(fourth.contains("a=d,d=I,q=2,i=2"));
+    assert!(show(1).is_empty());
+    assert!(show(2).contains("a=t,t=d,f=100,i=2,"));
+
+    let mut out = Vec::new();
+    images.clear_terminal(&mut out).unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap().matches("a=d,d=I").count(),
+        3
+    );
+}
+
+#[test]
+fn tmux_never_evicts_visible_images_to_meet_the_pixel_budget() {
+    let mut images = Images::new(Transport::Tmux, (8, 16));
+    let mut frame = Buffer::empty(Rect::new(0, 0, 8, 4));
+    // Four 1600x1600 images exceed the budget even without any idle uploads.
+    for row in 0..4 {
+        let chart = chart_rows(&mut images, u32::from(row) + 1);
+        frame.set_line(0, row, &chart[0], 8);
+    }
+    let first = present(&mut images, &mut frame);
+    assert_eq!(first.matches("a=t,").count(), 4);
+    assert!(!first.contains("a=d,"));
+    assert!(present(&mut images, &mut frame).is_empty());
+
+    // Hiding just one image makes it the only eligible eviction candidate.
+    frame.set_string(0, 1, "        ", ratatui::style::Style::default());
+    assert_eq!(
+        present(&mut images, &mut frame),
+        "\x1bPtmux;\x1b\x1b_Ga=d,d=I,q=2,i=2\x1b\x1b\\\x1b\\"
+    );
+}
+
+#[test]
+fn tmux_bounds_the_number_of_idle_uploads_even_for_tiny_images() {
+    let mut images = Images::new(Transport::Tmux, (8, 16));
+    let mut frame = Buffer::empty(Rect::new(0, 0, 8, 1));
+    for id in 1..=9 {
+        let chart = chart_rows(&mut images, id);
+        images.pictures.get_mut(&id).unwrap().png_size = (64, 64);
+        frame.set_line(0, 0, &chart[0], 8);
+        assert!(!present(&mut images, &mut frame).contains("a=d,"));
+    }
+    frame.reset();
+    let evicted = present(&mut images, &mut frame);
+    assert_eq!(evicted.matches("a=d,").count(), 1);
+    assert!(evicted.contains("d=I,q=2,i=1"));
+    assert!(present(&mut images, &mut frame).is_empty());
+}
+
+#[test]
+fn direct_terminal_still_deletes_images_immediately_when_hidden() {
+    let mut images = Images::new(Transport::Direct, (8, 16));
+    let lines = chart_rows(&mut images, 7);
+    assert!(!images.should_batch_scroll());
+    let mut frame = Buffer::empty(Rect::new(0, 0, 8, 1));
+    frame.set_line(0, 0, &lines[0], 8);
+    present(&mut images, &mut frame);
+    frame.reset();
+    assert_eq!(
+        present(&mut images, &mut frame),
+        "\x1b_Ga=d,d=I,q=2,i=7\x1b\\"
+    );
+}
+
+#[test]
 fn herdr_scroll_reuses_one_placement_and_crops_the_uploaded_thumbnail() {
     let mut images = Images::new(Transport::Herdr, (8, 16));
-    let lines = herdr_chart(&mut images, 7);
+    let lines = chart_rows(&mut images, 7);
     let mut frame = Buffer::empty(Rect::new(0, 0, 12, 3));
     let draw = |frame: &mut Buffer, start: usize| {
         frame.set_line(2, 1, &lines[start], 8);
@@ -272,7 +389,7 @@ fn herdr_scroll_reuses_one_placement_and_crops_the_uploaded_thumbnail() {
 #[test]
 fn herdr_clips_around_overlays_and_removes_only_obsolete_placements() {
     let mut images = Images::new(Transport::Herdr, (8, 16));
-    let lines = herdr_chart(&mut images, 42);
+    let lines = chart_rows(&mut images, 42);
     let mut frame = Buffer::empty(Rect::new(0, 0, 16, 2));
     for y in 0..2 {
         let line = &lines[usize::from(y)];
@@ -299,7 +416,7 @@ fn herdr_clips_around_overlays_and_removes_only_obsolete_placements() {
 #[test]
 fn herdr_can_release_an_upload_when_placing_it_fails() {
     let mut images = Images::new(Transport::Herdr, (8, 16));
-    let chart = herdr_chart(&mut images, 7);
+    let chart = chart_rows(&mut images, 7);
     let mut frame = Buffer::empty(Rect::new(0, 0, 8, 1));
     frame.set_line(0, 0, &chart[0], 8);
 
@@ -320,7 +437,7 @@ fn herdr_evicts_old_charts_and_clears_active_and_cached_images() {
     let mut images = Images::new(Transport::Herdr, (8, 16));
     let mut frame = Buffer::empty(Rect::new(0, 0, 8, 1));
     for id in 1..=4 {
-        let chart = herdr_chart(&mut images, id);
+        let chart = chart_rows(&mut images, id);
         frame.set_line(0, 0, &chart[0], 8);
         let out = present(&mut images, &mut frame);
         assert_eq!(out.contains("d=I,q=2,i=1"), id == 4);

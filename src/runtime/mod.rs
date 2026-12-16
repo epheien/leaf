@@ -271,7 +271,7 @@ pub(crate) fn run(
             let batch_scroll = app
                 .images
                 .as_ref()
-                .is_some_and(crate::images::Images::has_herdr_graphics)
+                .is_some_and(crate::images::Images::should_batch_scroll)
                 && is_document_scroll(app, &input);
             match input {
                 Event::Key(key) => {

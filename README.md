@@ -181,12 +181,14 @@ JPEG, GIF and WebP. Animated images display their first frame.
 - **Kitty or Ghostty** displays images directly.
 - **tmux** needs a Kitty-capable outer terminal with truecolor and
   `set -g allow-passthrough on` in `~/.tmux.conf`. Apply the change to an
-  existing session with `tmux source-file ~/.tmux.conf`.
+  existing session with `tmux source-file ~/.tmux.conf`. Images follow the
+  pane as you move or resize it.
 - **Herdr** displays Kitty graphics by default with a compatible outer terminal.
-  Leaf moves and crops images as you scroll and keeps a small cache of recent
-  images to reduce repeat transfers over SSH.
   If you previously disabled graphics in the Herdr TUI, set `kitty_graphics = true`
   under `[terminal]` in the Herdr configuration and reattach the client.
+
+In tmux and Herdr, Leaf caches recently viewed images and groups rapid scroll
+events into fewer redraws to reduce terminal traffic over SSH.
 
 Set `LEAF_KITTY_IMAGES=1` if your Kitty-compatible terminal is not recognized.
 Set `LEAF_KITTY_IMAGES=0` to use alt text and skip image loading. Leaf also uses
