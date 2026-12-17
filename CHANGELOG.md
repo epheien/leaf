@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- next-version -->
 
+## 1.29.4 - 2026-12-16
+
+### Added
+
+- Follow relative Markdown links, distinguish local links by color and return to earlier locations.
+- Display images and typeset math formulas in terminals that support Kitty graphics.
+
+### Fixed
+
+- Reduce scrolling lag in Herdr and tmux, especially over SSH, by reusing recently viewed images and grouping rapid scroll events.
+
 ## [[1.29.3](https://github.com/RivoLink/leaf/releases/tag/1.29.3)] - 2026-11-12
 
 ### Fixed
