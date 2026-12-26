@@ -11,7 +11,8 @@ use std::{
 
 pub(super) struct Renderer {
     area: Rect,
-    uploads: Uploads<Vec<Region>>,
+    uploads: Uploads<Vec<(u32, Region)>>,
+    last_placement: u32,
 }
 
 #[derive(PartialEq, Eq)]
@@ -22,7 +23,7 @@ struct Region {
 }
 
 impl Region {
-    fn place(&self, out: &mut impl Write, id: u32, p: usize, size: (u32, u32)) -> io::Result<()> {
+    fn place(&self, out: &mut impl Write, id: u32, p: u32, size: (u32, u32)) -> io::Result<()> {
         // Scale both edges so adjacent crops meet even at fractional cell sizes.
         let crop = |start: u16, len: u16, cells: u16, pixels: u32| {
             let edge = |i: u16| (u64::from(i) * u64::from(pixels) / u64::from(cells)) as u32;
@@ -100,6 +101,7 @@ impl Renderer {
         Self {
             area: Rect::default(),
             uploads: Uploads::new(Transport::Herdr),
+            last_placement: 0,
         }
     }
 
@@ -126,19 +128,35 @@ impl Renderer {
         self.uploads.prepare(&next, layout, pictures, out)?;
         for (&id, old) in &mut self.uploads.placements {
             let parts = next.remove(&id).unwrap_or_default();
-            if *old == parts {
+            if old.iter().map(|(_, region)| region).eq(&parts) {
                 continue;
             }
-            for p in parts.len() + 1..=old.len() {
-                write!(out, "\x1b_Ga=d,d=i,q=2,i={id},p={p}\x1b\\")?;
-            }
-            let picture = &pictures[&layout[&id].picture];
-            for (i, part) in parts.iter().enumerate() {
-                if old.get(i) != Some(part) {
-                    part.place(out, id, i + 1, picture.png_size)?;
+
+            let removed = old.len() > parts.len();
+            if removed {
+                for (p, _) in old.drain(parts.len()..) {
+                    write!(out, "\x1b_Ga=d,d=i,q=2,i={id},p={p}\x1b\\")?;
                 }
             }
-            *old = parts;
+
+            let size = pictures[&layout[&id].picture].png_size;
+            let mut parts = parts.into_iter();
+            for ((p, previous), part) in old.iter_mut().zip(&mut parts) {
+                // Neokitty forwards a single placement deletion as a deletion
+                // of all placements of that image. Restore every surviving crop.
+                if removed || *previous != part {
+                    part.place(out, id, *p, size)?;
+                    *previous = part;
+                }
+            }
+            for part in parts {
+                // Neokitty keys direct placements by p alone across the buffer.
+                // Allocate once per visible crop and reuse its ID as it moves.
+                self.last_placement = self.last_placement.wrapping_add(1).max(1);
+                let p = self.last_placement;
+                part.place(out, id, p, size)?;
+                old.push((p, part));
+            }
         }
         out.flush()
     }

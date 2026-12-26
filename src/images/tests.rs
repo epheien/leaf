@@ -387,6 +387,58 @@ fn herdr_scroll_reuses_one_placement_and_crops_the_uploaded_thumbnail() {
 }
 
 #[test]
+fn herdr_keeps_placement_ids_distinct_across_images_while_scrolling() {
+    let mut images = Images::new(Transport::Herdr, (8, 16));
+    let first = chart_rows(&mut images, 7);
+    let second = chart_rows(&mut images, 8);
+    let mut frame = Buffer::empty(Rect::new(0, 0, 8, 2));
+
+    frame.set_line(0, 1, &first[3], 8);
+    assert!(present(&mut images, &mut frame).contains("i=7,p=1,"));
+
+    // Neokitty tracks p across the whole terminal, even when i differs.
+    frame.reset();
+    frame.set_line(0, 0, &first[3], 8);
+    frame.set_line(0, 1, &second[0], 8);
+    let both = present(&mut images, &mut frame);
+    assert!(both.contains("i=7,p=1,") && both.contains("i=8,p=2,"));
+    assert_eq!(both.matches("a=t,").count(), 1);
+
+    frame.reset();
+    frame.set_line(0, 0, &second[0], 8);
+    frame.set_line(0, 1, &second[1], 8);
+    let moved = present(&mut images, &mut frame);
+    assert!(moved.contains("a=d,d=i,q=2,i=7,p=1"));
+    assert!(moved.contains("a=p,q=2,C=1,i=8,p=2,"));
+    assert!(!moved.contains("a=t,"));
+}
+
+#[test]
+fn herdr_restores_the_other_copy_when_one_placement_is_hidden() {
+    let mut images = Images::new(Transport::Herdr, (8, 16));
+    let chart = chart_rows(&mut images, 42);
+    let mut frame = Buffer::empty(Rect::new(0, 0, 16, 1));
+    frame.set_line(0, 0, &chart[0], 8);
+    let mut both = frame.clone();
+    both.set_line(8, 0, &chart[0], 8);
+    let initial = present(&mut images, &mut both.clone());
+    assert_eq!(initial.matches("a=p,").count(), 2);
+
+    let hidden = present(&mut images, &mut frame);
+    let (_, after_delete) = hidden.split_once("a=d,d=i,q=2,i=42,p=2").unwrap();
+    assert!(after_delete.contains("a=p,q=2,C=1,i=42,p=1,"));
+    assert!(!hidden.contains("a=t,"));
+    frame.set_line(0, 0, &chart[0], 8);
+    assert!(present(&mut images, &mut frame).is_empty());
+
+    // Closing the popup adds only the second copy and reuses the upload.
+    let restored = present(&mut images, &mut both);
+    assert_eq!(restored.matches("a=p,").count(), 1);
+    assert!(restored.contains("\x1b[1;9H"));
+    assert!(!restored.contains("i=42,p=1,") && !restored.contains("a=t,"));
+}
+
+#[test]
 fn herdr_clips_around_overlays_and_removes_only_obsolete_placements() {
     let mut images = Images::new(Transport::Herdr, (8, 16));
     let lines = chart_rows(&mut images, 42);

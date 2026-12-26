@@ -38,9 +38,9 @@ impl<T: Default> Uploads<T> {
     }
 
     /// Keep the last placement state until the renderer has applied this frame.
-    pub(super) fn prepare(
+    pub(super) fn prepare<U>(
         &mut self,
-        next: &HashMap<u32, T>,
+        next: &HashMap<u32, U>,
         layout: &HashMap<u32, Placement>,
         pictures: &HashMap<u32, Picture>,
         out: &mut impl Write,
