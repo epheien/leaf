@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- next-version -->
 
+## 1.29.5 - 2026-12-26
+
+### Fixed
+
+- Prevent formulas and images from disappearing when scrolling or opening a popup in a Neovim terminal with Neokitty inside Herdr.
+
 ## 1.29.4 - 2026-12-16
 
 ### Added
