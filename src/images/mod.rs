@@ -39,9 +39,19 @@ struct InlineFormula {
     cells: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Placement {
     picture: u32,
     grid: (u16, u16),
+    /// A transparent canvas for terminals that stretch an image to fill its grid.
+    canvas: Option<(u32, u32)>,
+}
+
+impl Placement {
+    fn upload_size(&self, pictures: &HashMap<u32, Picture>) -> (u32, u32) {
+        self.canvas
+            .unwrap_or_else(|| pictures[&self.picture].png_size)
+    }
 }
 
 struct Loader {
@@ -82,7 +92,7 @@ pub(crate) struct Images {
     pending: usize,
     ids: HashMap<Source, u32>,
     pictures: HashMap<u32, Picture>,
-    formula_placements: HashMap<(u32, (u16, u16)), u32>,
+    formula_placements: HashMap<Placement, u32>,
     inline: HashMap<Color, InlineFormula>,
     layout: HashMap<u32, Placement>,
 }
@@ -187,18 +197,32 @@ impl Images {
                 matches!(graphic, Graphic::DisplayMath { .. }),
             ),
         };
-        // The same equation may occur in both a full-width block and a narrower list.
-        let placement_id = if matches!(graphic, Graphic::Image(_)) {
-            id
-        } else if let Some(&placement) = self.formula_placements.get(&(id, grid)) {
-            placement
+        let is_formula = !matches!(graphic, Graphic::Image(_));
+        let canvas = if is_formula && matches!(self.renderer, Renderer::Herdr(_)) {
+            let Some(size) = math::canvas_size(picture.png_size, grid, self.cell) else {
+                return Vec::new();
+            };
+            (size != picture.png_size).then_some(size)
         } else {
-            let placement = self.allocate_id();
-            self.formula_placements.insert((id, grid), placement);
-            placement
+            None
         };
-        self.layout
-            .insert(placement_id, Placement { picture: id, grid });
+        let placement = Placement {
+            picture: id,
+            grid,
+            canvas,
+        };
+        // The same equation can have different grids in a list and a full-width
+        // block. A font change can also alter the grid's pixel aspect ratio.
+        let placement_id = if !is_formula {
+            id
+        } else if let Some(&existing) = self.formula_placements.get(&placement) {
+            existing
+        } else {
+            let new = self.allocate_id();
+            self.formula_placements.insert(placement, new);
+            new
+        };
+        self.layout.insert(placement_id, placement);
         let rows = kitty::rows(placement_id, grid);
         if let Graphic::InlineMath { text, .. } = graphic {
             let row = &rows[0].spans[0];

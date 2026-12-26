@@ -66,9 +66,8 @@ impl<T: Default> Uploads<T> {
             }
         }
 
-        let picture = |id: &u32| &pictures[&layout[id].picture];
         let pixels = |id: &u32| {
-            let (w, h) = picture(id).png_size;
+            let (w, h) = layout[id].upload_size(pictures);
             u64::from(w) * u64::from(h)
         };
         let mut total = next.keys().chain(&self.idle).map(pixels).sum::<u64>();
@@ -88,7 +87,13 @@ impl<T: Default> Uploads<T> {
 
         for &id in next.keys() {
             if let Entry::Vacant(entry) = self.placements.entry(id) {
-                self.transport.upload(out, id, &picture(&id).png)?;
+                // Pad only on a cache miss. Movement and clipping reuse the
+                // same upload without re-encoding the formula.
+                let placement = layout[&id];
+                let png = pictures[&placement.picture]
+                    .upload_png(placement.canvas)
+                    .map_err(io::Error::other)?;
+                self.transport.upload(out, id, &png)?;
                 // Track it before placing so cleanup still works on a write failure.
                 entry.insert(T::default());
             }

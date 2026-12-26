@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 
 // Rasterize above terminal resolution so fractional rules and scripts remain smooth.
 const EM: u32 = 48;
+const MAX_PIXELS: u64 = 8_000_000;
 static FONT: LazyLock<Option<MathFont>> = LazyLock::new(|| MathFont::stix_two_math().ok());
 
 pub(super) fn render(tex: &str, display: bool, color: Color) -> Option<Picture> {
@@ -25,7 +26,7 @@ pub(super) fn render(tex: &str, display: bool, color: Color) -> Option<Picture> 
     let scale = Dim::from_i64(i64::from(EM));
     let w = (&tree.width * &scale).ceil_to_u32().ok()?;
     let h = ((&tree.height + &tree.depth) * &scale).ceil_to_u32().ok()?;
-    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 8_000_000 {
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PIXELS {
         return None;
     }
     Some(Picture {
@@ -33,6 +34,23 @@ pub(super) fn render(tex: &str, display: bool, color: Color) -> Option<Picture> 
         size: (w, h),
         png_size: (w, h),
     })
+}
+
+/// Match Kitty's centered, aspect-preserving virtual placement when Herdr
+/// stretches a regular placement over the entire grid. Keep the glyph pixels
+/// intact and round the transparent padding to the nearest pixel.
+pub(super) fn canvas_size(
+    (w, h): (u32, u32),
+    (cols, rows): (u16, u16),
+    (cw, ch): (u16, u16),
+) -> Option<(u32, u32)> {
+    let width = u64::from(cols) * u64::from(cw);
+    let height = u64::from(rows) * u64::from(ch);
+    let padded_w = (u64::from(h) * width + height / 2).checked_div(height)?;
+    let padded_h = (u64::from(w) * height + width / 2).checked_div(width)?;
+    let w = w.max(u32::try_from(padded_w).ok()?);
+    let h = h.max(u32::try_from(padded_h).ok()?);
+    (u64::from(w) * u64::from(h) <= MAX_PIXELS).then_some((w, h))
 }
 
 fn foreground(color: Color) -> latex_rust::Color {

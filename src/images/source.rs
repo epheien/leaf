@@ -1,6 +1,7 @@
 use image::{ImageFormat, ImageReader, Limits};
 use percent_encoding::percent_decode_str;
 use std::{
+    borrow::Cow,
     fs::File,
     io::{self, Cursor, Read},
     path::{Path, PathBuf},
@@ -77,11 +78,28 @@ pub(super) struct Picture {
     pub(super) png: Vec<u8>,
     /// Original dimensions used for layout.
     pub(super) size: (u32, u32),
-    /// Pixel coordinates for cropping refer to the uploaded PNG, which may be smaller.
+    /// Encoded dimensions before any placement-specific padding.
     pub(super) png_size: (u32, u32),
 }
 
 impl Picture {
+    pub(super) fn upload_png(
+        &self,
+        canvas: Option<(u32, u32)>,
+    ) -> image::ImageResult<Cow<'_, [u8]>> {
+        let Some((w, h)) = canvas else {
+            return Ok(Cow::Borrowed(&self.png));
+        };
+        let source = image::load_from_memory_with_format(&self.png, ImageFormat::Png)?.into_rgba8();
+        let mut canvas = image::RgbaImage::new(w, h);
+        let x = (w - source.width()) / 2;
+        let y = (h - source.height()) / 2;
+        image::imageops::replace(&mut canvas, &source, i64::from(x), i64::from(y));
+        let mut bytes = Cursor::new(Vec::new());
+        canvas.write_to(&mut bytes, ImageFormat::Png)?;
+        Ok(Cow::Owned(bytes.into_inner()))
+    }
+
     pub(super) fn decode(bytes: Vec<u8>) -> Option<Self> {
         let reader = || {
             ImageReader::new(Cursor::new(&bytes))

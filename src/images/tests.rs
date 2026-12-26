@@ -347,6 +347,115 @@ fn direct_terminal_still_deletes_images_immediately_when_hidden() {
 }
 
 #[test]
+fn herdr_fits_formulas_to_the_pixel_aspect_of_their_cells() {
+    // A wide equation leaves space above and below. A narrow one needs
+    // transparent columns instead. Keep the existing raster size limit.
+    assert_eq!(
+        math::canvas_size((325, 45), (17, 2), (8, 16)),
+        Some((325, 76))
+    );
+    assert_eq!(math::canvas_size((8, 48), (1, 1), (10, 24)), Some((20, 48)));
+    assert_eq!(math::canvas_size((28, 24), (1, 1), (8, 16)), Some((28, 56)));
+    assert_eq!(math::canvas_size((8, 48), (1, 1), (0, 0)), None);
+    assert_eq!(math::canvas_size((4000, 1), (1, 1), (8, 16)), None);
+}
+
+#[test]
+fn herdr_centers_the_formula_once_before_scrolling_and_cropping() {
+    let mut images = Images::new(Transport::Herdr, (8, 16));
+    let color = Color::White;
+    let tex = "x^2+y";
+    let picture = math::render(tex, true, color).unwrap();
+    let original = image::load_from_memory(&picture.png).unwrap().into_rgba8();
+    images.ids.insert(
+        Source::Formula {
+            tex: tex.into(),
+            display: true,
+            color,
+        },
+        7,
+    );
+    images.pictures.insert(7, picture);
+    let formula = Graphic::DisplayMath { tex, color };
+    let rows = images.layout(None, formula, 80);
+    let placement = *images.layout.values().next().unwrap();
+    let (cols, height) = placement.grid;
+    assert_eq!(height, 2);
+    let size = placement.canvas.unwrap();
+    let png = images.pictures[&7]
+        .upload_png(Some(size))
+        .unwrap()
+        .into_owned();
+    let padded = image::load_from_memory(&png).unwrap().into_rgba8();
+    assert_eq!(padded.dimensions(), size);
+    let top = (size.1 - original.height()) / 2;
+    assert!(top > 0);
+    assert!(padded
+        .rows()
+        .take(top as usize)
+        .flatten()
+        .all(|p| p[3] == 0));
+    assert_eq!(
+        image::imageops::crop_imm(&padded, 0, top, size.0, original.height()).to_image(),
+        original
+    );
+
+    let mut frame = Buffer::empty(Rect::new(0, 0, cols, 1));
+    frame.set_line(0, 0, &rows[0], cols);
+    let first = present(&mut images, &mut frame);
+    assert!(first.contains(&crate::clipboard::base64_encode(&png)));
+    assert!(first.contains(&format!("x=0,y=0,w={},h={},", size.0, size.1 / 2)));
+    frame.set_line(0, 0, &rows[1], cols);
+    let moved = present(&mut images, &mut frame);
+    assert!(!moved.contains("a=t,"));
+    assert!(moved.contains(&format!(
+        "x=0,y={},w={},h={},",
+        size.1 / 2,
+        size.0,
+        size.1 - size.1 / 2
+    )));
+}
+
+#[test]
+fn only_herdr_needs_a_new_formula_upload_when_cell_aspect_changes() {
+    for transport in [Transport::Herdr, Transport::Direct, Transport::Tmux] {
+        let mut images = Images::new(transport, (8, 16));
+        let color = Color::White;
+        let tex = "x";
+        images.ids.insert(
+            Source::Formula {
+                tex: tex.into(),
+                display: false,
+                color,
+            },
+            7,
+        );
+        images
+            .pictures
+            .insert(7, math::render(tex, false, color).unwrap());
+        let formula = Graphic::InlineMath {
+            tex,
+            text: tex,
+            color,
+        };
+        let mut draw = |cell| {
+            images.cell = cell;
+            let rows = images.layout(None, formula, 1);
+            let mut frame = Buffer::empty(Rect::new(0, 0, 1, 1));
+            frame.set_line(0, 0, &rows[0], 1);
+            present(&mut images, &mut frame)
+        };
+        assert!(draw((8, 16)).contains("a=t,"));
+        assert_eq!(
+            draw((10, 16)).contains("a=t,"),
+            transport == Transport::Herdr
+        );
+        // Returning to the original cell size should hit the upload cache.
+        assert!(!draw((8, 16)).contains("a=t,"));
+    }
+}
+
+#[test]
 fn herdr_scroll_reuses_one_placement_and_crops_the_uploaded_thumbnail() {
     let mut images = Images::new(Transport::Herdr, (8, 16));
     let lines = chart_rows(&mut images, 7);

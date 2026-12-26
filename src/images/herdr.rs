@@ -139,7 +139,7 @@ impl Renderer {
                 }
             }
 
-            let size = pictures[&layout[&id].picture].png_size;
+            let size = layout[&id].upload_size(pictures);
             let mut parts = parts.into_iter();
             for ((p, previous), part) in old.iter_mut().zip(&mut parts) {
                 // Neokitty forwards a single placement deletion as a deletion
