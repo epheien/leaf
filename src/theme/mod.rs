@@ -62,6 +62,8 @@ pub(crate) struct UiTheme {
     pub(crate) toc_bg: Color,
     pub(crate) toc_border: Color,
     pub(crate) content_bg: Color,
+    pub(crate) scrollbar_track: Color,
+    pub(crate) scrollbar_thumb: Color,
     pub(crate) scrollbar_hover: Color,
     pub(crate) status_bg: Color,
     pub(crate) status_separator: Color,
@@ -98,6 +100,9 @@ pub(crate) struct UiTheme {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MarkdownTheme {
+    pub(crate) italic_text: Option<Color>,
+    pub(crate) underline_text: Option<Color>,
+    pub(crate) strikethrough_text: Option<Color>,
     pub(crate) search_highlight_bg: Color,
     pub(crate) search_match_bg: Color,
     pub(crate) code_gutter: Color,
@@ -129,6 +134,7 @@ pub(crate) struct MarkdownTheme {
     pub(crate) blockquote_text: Color,
     pub(crate) text: Color,
     pub(crate) strong_text: Color,
+    pub(crate) muted_text: Color,
     pub(crate) latex_inline_fg: Color,
     pub(crate) latex_inline_bg: Color,
     pub(crate) latex_block_fg: Color,

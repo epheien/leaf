@@ -504,9 +504,10 @@ pub(super) fn push_latex_block_lines(
         ctx.theme,
         ctx.blockquote_colors,
     );
-    let width = ctx
+    let available_width = ctx
         .render_width
-        .saturating_sub(super::width::spans_width(&prefix) + 4);
+        .saturating_sub(super::width::spans_width(&prefix));
+    let width = available_width.saturating_sub(4);
     let rows = graphics(
         crate::images::Graphic::DisplayMath {
             tex: content,
@@ -534,7 +535,26 @@ pub(super) fn push_latex_block_lines(
             },
         );
     }
-    let rendered = latex::to_unicode(content);
+    let max_inner_width = available_width
+        .saturating_sub(2)
+        .max(UnicodeWidthStr::width("latex") + 3);
+    let mut digit_width = usize::from(ctx.code_line_numbers);
+    let rendered = loop {
+        let gutter_width = if ctx.code_line_numbers {
+            digit_width + 2
+        } else {
+            1
+        };
+        let content_width = max_inner_width.saturating_sub(gutter_width + 1);
+        let Some(matrix) = latex::render_bmatrix(content, content_width) else {
+            break latex::to_unicode(content);
+        };
+        let required_digit_width = matrix.lines().count().max(1).to_string().len();
+        if !ctx.code_line_numbers || required_digit_width == digit_width {
+            break matrix;
+        }
+        digit_width = required_digit_width;
+    };
     let all_lines: Vec<&str> = rendered.lines().collect();
     let start = all_lines
         .iter()

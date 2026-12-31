@@ -114,6 +114,7 @@ pub(crate) fn prepare_initial_picker_state(
     if app.has_pending_picker() && !app.is_picker_loading() {
         let _ = app.start_pending_picker_loading();
     }
+    let _ = app.poll_picker_loading();
     debug_log(
         app.debug_input_enabled(),
         &format!(
@@ -224,16 +225,11 @@ pub(crate) fn run(
             } else {
                 None
             },
-            if app.is_picker_loading()
-                || app
-                    .images
-                    .as_ref()
-                    .is_some_and(crate::images::Images::loading)
-            {
-                Some(PICKER_LOAD_POLL_INTERVAL)
-            } else {
-                None
-            },
+            app.picker_loading_poll_timeout(PICKER_LOAD_POLL_INTERVAL),
+            app.images
+                .as_ref()
+                .is_some_and(crate::images::Images::loading)
+                .then_some(PICKER_LOAD_POLL_INTERVAL),
             flash_timeout,
             editor_flash_timeout,
             watch_flash_timeout,
@@ -558,6 +554,30 @@ mod tests {
 
         app.set_toc_width(PickerWidthSpec::Cells(40));
         assert_eq!(effective_render_width_for_app(100, &app), 56);
+    }
+
+    #[test]
+    fn render_width_reserves_toc_shown_on_startup_only_with_headings() {
+        let mut app = app_with_toc();
+        app.set_toc_width(PickerWidthSpec::Cells(24));
+        app.set_toc_visible(true);
+        assert_eq!(effective_render_width_for_app(100, &app), 72);
+
+        let mut no_headings = App::new(
+            Vec::new(),
+            Vec::new(),
+            "test".to_string(),
+            false,
+            false,
+            None,
+            None,
+        );
+        no_headings.set_toc_width(PickerWidthSpec::Cells(24));
+        no_headings.set_toc_visible(true);
+        assert_eq!(effective_render_width_for_app(100, &no_headings), 97);
+
+        app.set_mode(AppMode::Diff);
+        assert_eq!(effective_render_width_for_app(100, &app), 97);
     }
 
     #[test]

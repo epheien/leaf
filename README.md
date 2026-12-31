@@ -51,6 +51,14 @@ Install the crate from [crates.io](https://crates.io/crates/leaf-markdown-viewer
 cargo install leaf-markdown-viewer
 ```
 
+**Nix**
+
+Install the package from [nixos.org](https://search.nixos.org/packages?channel=unstable&query=leaf-markdown-viewer#show=leaf-markdown-viewer):
+
+```bash
+nix profile add nixpkgs#leaf-markdown-viewer
+```
+
 **Scoop (Windows)**
 
 Install the app from [scoop.sh](https://scoop.sh/#/apps?q=leaf-markdown-viewer):
@@ -103,6 +111,12 @@ brew upgrade leaf-markdown-viewer
 
 ```bash
 cargo install leaf-markdown-viewer --force
+```
+
+**Nix**
+
+```bash
+nix profile upgrade leaf-markdown-viewer
 ```
 
 **Scoop (Windows)**
@@ -161,6 +175,9 @@ leaf -e code TESTING.md
 
 # Cap the content width (min: 20)
 leaf --width 100 TESTING.md
+
+# Start with mouse capture off (Shift+M turns it back on)
+leaf --no-mouse -w TESTING.md
 
 # Stream Markdown from another CLI tool
 claude "explain Rust lifetimes" | leaf
@@ -316,21 +333,27 @@ leaf --config
 This opens the configuration file in your editor. If the file does not exist yet, **leaf** creates it with documented defaults.
 
 ```toml
-theme = "ocean"              # arctic, forest, ocean, solarized-dark, or a custom theme file
-editor = "nano"              # any editor in PATH
-watch = false                # auto-reload when opening a file
-width = 80                   # maximum content width (min: 20, default: terminal width)
-extras = ["txt", "rs"]       # extra file types shown in the picker
-file-picker-width = "75%"    # width of the file picker (fuzzy + file browser)
-toc-filelist-width = "25%"   # width of the TOC and file-list side panels
-main-line-numbers = false    # show line numbers in the main document by default
-code-line-numbers = true     # show line numbers inside fenced code blocks
-keep-soft-breaks = true      # keep source line breaks inside paragraphs
-tab-title-length = -1        # terminal tab title truncation (min: 20, -1: no truncation)
-file-history-length = 0      # recent file history length (0 disables, max: 50)
-hyper-link-prefix = "#"      # single character before link text ("" for none)
-scroll-with-enter = false    # enable preview scrolling with Enter and Alt+Enter
-page-scroll-size = "20rows"  # scroll distance for u/d and PageUp/PageDown keys
+theme = "ocean"                     # arctic, forest, ocean, solarized-dark, or a custom file
+editor = "nano"                     # any editor in PATH
+watch = false                       # auto-reload when opening a file
+width = 80                          # maximum content width (min: 20, default: terminal width)
+extras = ["txt"]                    # extra file types shown in the picker
+picker-ignored-dirs = ["build"]     # skipped by both pickers, replaces the built-in list
+fuzzy-match-path = false            # fuzzy picker also matches the relative path
+file-picker-width = "75%"           # width of the file picker (fuzzy + file browser)
+toc-sidebar-position = "left"       # side of the TOC and file-list panels: left or right
+toc-filelist-width = "25%"          # width of the TOC and file-list side panels
+toc-on-startup = false              # show the TOC sidebar when a document opens
+main-line-numbers = false           # show line numbers in the main document by default
+code-line-numbers = true            # show line numbers inside fenced code blocks
+keep-soft-breaks = true             # keep source line breaks inside paragraphs
+tab-title-length = -1               # terminal tab title truncation (min: 20, -1: no truncation)
+file-history-length = 0             # recent file history length (0 disables, max: 50)
+hyper-link-prefix = "#"             # single character before link text ("" for none)
+scrollbar-thumb-symbol = "█"        # visible grapheme with width 1 (default)
+list-bullet-symbols = ["•"]         # list symbols by depth; the last repeats deeper
+scroll-with-enter = false           # enable preview scrolling with Enter and Alt+Enter
+page-scroll-size = "20rows"         # scroll distance for u/d and PageUp/PageDown keys
 ```
 
 To reset the configuration to defaults:
@@ -464,7 +487,7 @@ reading position. Press it again to retrace earlier link jumps.
 - **Rich Markdown rendering** : *Tables, lists, blockquotes, rules, bold, italic, and strikethrough*.
 - **GitHub extras** : *Alert callouts, task list checkboxes, and `==mark==` text highlighting*.
 - **Obsidian callouts** : *All callout types and aliases, custom titles, and nested callouts*.
-- **Inline HTML tags** : *Common inline formatting tags (`<b>`, `<i>`, `<u>`, ...) rendered with proper styling*.
+- **HTML tags** : *Common inline tags (`<b>`, `<i>`, `<a>`, ...) and `<pre>` blocks rendered with proper styling*.
 - **Extra file types** : *Open any file; code files get syntax highlighting, text files render as Markdown*.
 - **Syntax highlighting** : *Common aliases like `py`, `cpp`, `json`, `toml`, `ps1`, `dockerfile`*.
 - **Line numbers** : *Toggle display with `Shift+L`, jump to a line with `Ctrl+L` or `:`*.
@@ -473,7 +496,7 @@ reading position. Press it again to retrace earlier link jumps.
 - **Clickable links** : *`Ctrl+Click` to open, double-click to copy, keyboard focus with `x/X`*.
 - **Code block interactions** : *Focus and copy with `y/Y` / `c/C`, or double-click on a block*.
 - **Text copy** : *Double-click to copy a word, `Ctrl+Double-Click` to copy a line (or a code line in a block)*.
-- **Mouse capture** : *`Shift+M` to toggle mouse capture and let the terminal handle selection*.
+- **Mouse capture** : *Press `Shift+M` to toggle capture, or use `--no-mouse` so the terminal handles selection*.
 - **Navigation** : *TOC sidebar, active section tracking, heading jumps, and search*.
 - **Terminal UX** : *Theme picker, help popup, file path popup, mouse and keyboard support*.
 - **Custom themes** : *TOML theme files inheriting from built-in presets with color overrides*.
@@ -572,6 +595,15 @@ leaf --config remove
 leaf --auto-complete remove
 
 cargo uninstall leaf-markdown-viewer
+```
+
+**Nix**
+
+```bash
+leaf --config remove
+leaf --auto-complete remove
+
+nix profile remove leaf-markdown-viewer
 ```
 
 **Scoop (Windows)**

@@ -17,6 +17,7 @@ fn image_rows_follow_their_block_and_preserve_text_links_and_line_maps() {
         false,
         true,
         false,
+        &[],
         &mut |graphic, _| {
             let crate::images::Graphic::Image(dest) = graphic else {
                 panic!("expected image")
@@ -53,10 +54,36 @@ fn image_rows_follow_their_block_and_preserve_text_links_and_line_maps() {
 }
 
 #[test]
+fn definition_list_images_follow_their_term_and_definition() {
+    let (ss, theme) = test_assets();
+    let parsed = crate::markdown::parse_markdown_with_images(
+        "![term](a.png)\n: ![example](b.png)\n: next\n",
+        &ss,
+        &theme,
+        60,
+        &test_md_theme(),
+        false,
+        true,
+        false,
+        &["-".to_owned()],
+        &mut |graphic, _| {
+            let crate::images::Graphic::Image(dest) = graphic else {
+                panic!("expected image")
+            };
+            vec![ratatui::text::Line::from(dest.to_owned())]
+        },
+    );
+    assert_eq!(
+        rendered_non_empty_lines(&parsed.lines),
+        ["term", "a.png", "- example", "b.png", "- next"]
+    );
+}
+
+#[test]
 fn inline_latex_renders_with_latex_style() {
     let (ss, theme) = test_assets();
     let (lines, _, _, _) = parse_markdown(
-        "The formula $x^2 + y^2$ is here.\n",
+        "The formula $x^2 + y^2 + \\cos(\\alpha)$ is here.\n",
         &ss,
         &theme,
         &test_md_theme(),
@@ -67,13 +94,13 @@ fn inline_latex_renders_with_latex_style() {
 
     let latex_line = lines
         .iter()
-        .find(|line| line_plain_text(line).contains("x² + y²"))
+        .find(|line| line_plain_text(line).contains("x² + y² + cos(α)"))
         .expect("expected a line containing inline latex content");
 
     let latex_span = latex_line
         .spans
         .iter()
-        .find(|span| span.content.contains("x² + y²"))
+        .find(|span| span.content.contains("x² + y² + cos(α)"))
         .expect("expected a span with latex content");
 
     assert!(
@@ -85,8 +112,15 @@ fn inline_latex_renders_with_latex_style() {
 #[test]
 fn display_latex_renders_in_framed_block() {
     let (ss, theme) = test_assets();
-    let (lines, _, _, _) =
-        parse_markdown("$$E = mc^2$$\n", &ss, &theme, &test_md_theme(), false, true).into();
+    let (lines, _, _, _) = parse_markdown(
+        "$$E = mc^2 + \\sin(x)$$\n",
+        &ss,
+        &theme,
+        &test_md_theme(),
+        false,
+        true,
+    )
+    .into();
     let rendered = rendered_non_empty_lines(&lines);
 
     assert!(
@@ -94,12 +128,188 @@ fn display_latex_renders_in_framed_block() {
         "expected latex block header"
     );
     assert!(
-        rendered.iter().any(|line| line.contains("E = mc²")),
+        rendered
+            .iter()
+            .any(|line| line.contains("E = mc² + sin(x)")),
         "expected latex content"
     );
     assert!(
         rendered.iter().any(|line| line.contains("└")),
         "expected latex block footer"
+    );
+}
+
+#[test]
+fn fenced_bmatrix_renders_aligned_rows_and_preserves_block_metadata() {
+    let (ss, theme) = test_assets();
+    let src = r"```latex
+T_0^3 = \begin{bmatrix}
+\alpha & bb & 0 & x \\
+cccc & d & 0 & y \\
+0 & 0 & 1 & 0 \\
+0 & 0 & 0 & 1
+\end{bmatrix}
+```
+";
+    let parsed = parse_markdown(src, &ss, &theme, &test_md_theme(), false, true);
+    let rendered = rendered_non_empty_lines(&parsed.lines);
+    let matrix_lines: Vec<&String> = rendered
+        .iter()
+        .filter(|line| line.contains('⎡') || line.contains('⎢') || line.contains('⎣'))
+        .collect();
+
+    assert_eq!(matrix_lines.len(), 4, "got {rendered:?}");
+    assert!(matrix_lines[0].contains("T₀³"));
+    assert!(matrix_lines[0].contains('⎡'));
+    assert!(matrix_lines[1].contains('⎢'));
+    assert!(matrix_lines[3].contains('⎣'));
+    let cell_column = |line: &str, cell: &str| {
+        display_width(&line[..line.find(cell).expect("expected matrix cell")])
+    };
+    assert_eq!(
+        cell_column(matrix_lines[0], "bb"),
+        cell_column(matrix_lines[1], "d"),
+        "matrix columns should align: {matrix_lines:?}"
+    );
+    assert!(
+        cell_column(matrix_lines[0], "α") > cell_column(matrix_lines[1], "cccc"),
+        "short cells should be centered within their columns: {matrix_lines:?}"
+    );
+
+    assert_eq!(parsed.code_blocks.len(), 1);
+    let block = &parsed.code_blocks[0];
+    assert!(block.raw_content.contains(r"\begin{bmatrix}"));
+    assert!(block.rendered_start < block.rendered_end);
+    assert!(block.rendered_end < parsed.lines.len());
+}
+
+#[test]
+fn display_bmatrix_uses_single_row_brackets() {
+    let (ss, theme) = test_assets();
+    let src = r"$$
+\begin{bmatrix} x & \sin(y) \end{bmatrix}
+$$
+";
+    let (lines, _, _, _) = parse_markdown(src, &ss, &theme, &test_md_theme(), false, true).into();
+    let rendered = rendered_non_empty_lines(&lines);
+
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.contains("[ x") && line.contains("sin(y) ]")),
+        "single-row matrix should use square brackets: {rendered:?}"
+    );
+    assert!(
+        rendered.iter().all(|line| !line.contains(r"\sin")),
+        "operator commands should render without antislashes: {rendered:?}"
+    );
+    assert!(
+        rendered
+            .iter()
+            .all(|line| !line.contains('⎡') && !line.contains('⎣')),
+        "single-row matrix should not use tall delimiters: {rendered:?}"
+    );
+}
+
+#[test]
+fn bmatrix_parser_keeps_escaped_separators_inside_nested_cells() {
+    let (ss, theme) = test_assets();
+    let src = r"```latex
+\begin{bmatrix}
+\text{left \& right} & x \\
+y & z
+\end{bmatrix}
+```
+";
+    let (lines, _, _, _) = parse_markdown(src, &ss, &theme, &test_md_theme(), false, true).into();
+    let rendered = rendered_non_empty_lines(&lines);
+    let matrix_lines: Vec<&String> = rendered
+        .iter()
+        .filter(|line| line.contains('⎡') || line.contains('⎢') || line.contains('⎣'))
+        .collect();
+
+    assert_eq!(matrix_lines.len(), 2, "got {rendered:?}");
+    assert!(matrix_lines[0].contains("left"));
+    assert!(matrix_lines[0].contains("right"));
+    let x_column =
+        display_width(&matrix_lines[0][..matrix_lines[0].find('x').expect("expected x cell")]);
+    let z_column =
+        display_width(&matrix_lines[1][..matrix_lines[1].find('z').expect("expected z cell")]);
+    assert_eq!(
+        x_column, z_column,
+        "escaped ampersand split a cell: {matrix_lines:?}"
+    );
+}
+
+#[test]
+fn bmatrix_wraps_cells_without_exceeding_viewport_width() {
+    let (ss, theme) = test_assets();
+    let src = r"```latex
+\begin{bmatrix}
+\alpha_1 + \beta_1 + \gamma_1 + \delta_1 + \epsilon_1 + \zeta_1 + \eta_1 & \alpha_2 + \beta_2 + \gamma_2 + \delta_2 + \epsilon_2 + \zeta_2 + \eta_2 \\
+\alpha_3 + \beta_3 + \gamma_3 + \delta_3 + \epsilon_3 + \zeta_3 + \eta_3 & \alpha_4 + \beta_4 + \gamma_4 + \delta_4 + \epsilon_4 + \zeta_4 + \eta_4
+\end{bmatrix}
+```
+";
+    let (lines, _, _, _) =
+        parse_markdown_with_width(src, &ss, &theme, 50, &test_md_theme(), false, true, true).into();
+    let rendered = rendered_non_empty_lines(&lines);
+
+    assert!(
+        rendered.iter().all(|line| display_width(line) <= 50),
+        "wrapped matrix should fit the viewport: {rendered:?}"
+    );
+    assert!(rendered.iter().any(|line| line.contains('⎡')));
+    assert!(rendered.iter().any(|line| line.contains('⎣')));
+    assert!(
+        rendered.iter().any(|line| line.contains('⎢')),
+        "long cells should wrap inside the matrix grid: {rendered:?}"
+    );
+}
+
+#[test]
+fn bmatrix_falls_back_to_source_when_the_grid_cannot_fit() {
+    let (ss, theme) = test_assets();
+    let src = r"```latex
+\begin{bmatrix}
+a & b & c & d \\
+e & f & g & h
+\end{bmatrix}
+```
+";
+    let (lines, _, _, _) =
+        parse_markdown_with_width(src, &ss, &theme, 15, &test_md_theme(), false, true, true).into();
+    let rendered = rendered_non_empty_lines(&lines);
+
+    assert!(
+        rendered.iter().all(|line| display_width(line) <= 15),
+        "fallback source should still fit the viewport: {rendered:?}"
+    );
+    assert!(rendered.iter().any(|line| line.contains(r"\begin")));
+    assert!(
+        rendered.iter().all(|line| !line.contains('⎡')),
+        "an impossible grid should fall back to source: {rendered:?}"
+    );
+}
+
+#[test]
+fn bmatrix_in_list_keeps_the_list_prefix() {
+    let (ss, theme) = test_assets();
+    let src = r"- ```latex
+  \begin{bmatrix}
+  a & b \\
+  c & d
+  \end{bmatrix}
+  ```
+";
+    let (lines, _, _, _) = parse_markdown(src, &ss, &theme, &test_md_theme(), false, true).into();
+    let rendered = rendered_non_empty_lines(&lines);
+
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.starts_with("• ") && line.contains('⎡')),
+        "matrix block should retain its list prefix: {rendered:?}"
     );
 }
 

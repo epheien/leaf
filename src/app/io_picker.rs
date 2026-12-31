@@ -1,5 +1,6 @@
 use super::file_picker::{
     FilePickerEntry, FilePickerMode, PickerIndexResult, PickerIndexTruncation, PickerLoadState,
+    PickerLoadTiming,
 };
 use super::App;
 use crate::markdown::is_markdown_extension;
@@ -32,16 +33,21 @@ impl App {
     }
 
     pub(super) fn is_accepted_path(path: &std::path::Path, extras: &[String]) -> bool {
-        match path.extension().and_then(|ext| ext.to_str()) {
-            Some(ext) if is_markdown_extension(ext) => true,
-            Some(ext) => extras.iter().any(|e| e.eq_ignore_ascii_case(ext)),
-            None => false,
+        let key = crate::markdown::syntax_key(path);
+        if key.is_empty() {
+            return false;
         }
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        is_markdown_extension(&key)
+            || extras
+                .iter()
+                .any(|e| e.eq_ignore_ascii_case(&key) || e.eq_ignore_ascii_case(name))
     }
 
     pub(super) fn build_file_picker_entries(
         dir: &std::path::Path,
         extras: &[String],
+        ignored_dirs: Option<&[String]>,
     ) -> std::io::Result<Vec<FilePickerEntry>> {
         let mut entries = Vec::new();
 
@@ -61,6 +67,9 @@ impl App {
             let name = entry.file_name().to_string_lossy().to_string();
 
             if file_type.is_dir() {
+                if super::fuzzy::is_ignored_browser_dir_name(&name, ignored_dirs) {
+                    continue;
+                }
                 dirs.push(FilePickerEntry::new(format!("{name}/"), path));
             } else if file_type.is_file() && Self::is_accepted_path(&path, extras) {
                 files.push(FilePickerEntry::new(name, path));
@@ -77,6 +86,7 @@ impl App {
     pub(super) fn build_fuzzy_file_picker_entries(
         dir: &std::path::Path,
         extras: &[String],
+        ignored_dirs: Option<&[String]>,
     ) -> std::io::Result<PickerIndexResult> {
         let mut entries = Vec::new();
         let mut stack = vec![dir.to_path_buf()];
@@ -128,6 +138,7 @@ impl App {
                     let name = entry.file_name();
                     if super::fuzzy::is_ignored_fuzzy_picker_dir_name(
                         name.to_string_lossy().as_ref(),
+                        ignored_dirs,
                     ) {
                         continue;
                     }
@@ -179,6 +190,7 @@ impl App {
         }
 
         let query = self.file_picker.query.trim().to_lowercase();
+        let match_path = self.file_picker.match_path;
         if query.is_empty() {
             self.file_picker.filtered = (0..self.file_picker.entries.len()).collect();
             self.file_picker.match_positions = vec![Vec::new(); self.file_picker.filtered.len()];
@@ -195,7 +207,7 @@ impl App {
             .iter()
             .enumerate()
             .filter_map(|(idx, entry)| {
-                super::fuzzy::fuzzy_match(entry, &query).map(|(score, positions)| {
+                super::fuzzy::fuzzy_match(entry, &query, match_path).map(|(score, positions)| {
                     (
                         idx,
                         score,
@@ -269,12 +281,13 @@ impl App {
             }
             PendingPicker::History => {
                 let (tx, rx) = mpsc::channel();
+                let started_at = Instant::now();
                 thread::spawn(move || {
                     let entries = super::history::load_history();
-                    let _ = tx.send(entries);
+                    let _ = tx.send((Instant::now(), entries));
                 });
                 self.picker_load_state = PickerLoadState::LoadingHistory {
-                    started_at: Instant::now(),
+                    timing: PickerLoadTiming::new(started_at),
                     receiver: rx,
                     pending_result: None,
                 };
@@ -285,29 +298,35 @@ impl App {
 
         let worker_dir = dir.clone();
         let extras = self.file_picker.extras.clone();
+        let ignored_dirs = self.file_picker.ignored_dirs.clone();
         let (tx, rx) = mpsc::channel();
         crate::runtime::debug_log(
             self.debug_input,
             &format!("picker_loading spawn mode={mode:?} dir={}", dir.display()),
         );
+        let started_at = Instant::now();
         thread::spawn(move || {
             let result = match mode {
-                FilePickerMode::Browser => Self::build_file_picker_entries(&worker_dir, &extras)
-                    .map(|entries| PickerIndexResult {
-                        entries,
-                        truncated: None,
-                    }),
-                FilePickerMode::Fuzzy => {
-                    Self::build_fuzzy_file_picker_entries(&worker_dir, &extras)
+                FilePickerMode::Browser => {
+                    Self::build_file_picker_entries(&worker_dir, &extras, ignored_dirs.as_deref())
+                        .map(|entries| PickerIndexResult {
+                            entries,
+                            truncated: None,
+                        })
                 }
+                FilePickerMode::Fuzzy => Self::build_fuzzy_file_picker_entries(
+                    &worker_dir,
+                    &extras,
+                    ignored_dirs.as_deref(),
+                ),
             };
-            let _ = tx.send(result);
+            let _ = tx.send((Instant::now(), result));
         });
 
         self.picker_load_state = PickerLoadState::Loading {
             mode,
             dir,
-            started_at: Instant::now(),
+            timing: PickerLoadTiming::new(started_at),
             receiver: rx,
             pending_result: None,
         };

@@ -156,6 +156,7 @@ Unknown $\unknownLeaf{x}$.
             false,
             false,
             false,
+            &[],
             &mut |graphic, width| images.layout(None, graphic, width),
         )
     };

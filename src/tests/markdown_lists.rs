@@ -1,5 +1,7 @@
 use super::{rendered_non_empty_lines, test_assets, test_md_theme};
-use crate::markdown::{parse_markdown, parse_markdown_with_width};
+use crate::markdown::{
+    parse_markdown, parse_markdown_with_width, parse_markdown_with_width_and_bullets,
+};
 use crate::markdown::{TASK_CHECKED, TASK_CHECKED_ALT, TASK_UNCHECKED};
 use crate::*;
 
@@ -199,6 +201,89 @@ fn tight_nested_list_three_levels_uses_correct_markers() {
 }
 
 #[test]
+fn configured_bullet_symbols_follow_depth_and_repeat_the_last_symbol() {
+    let (ss, theme) = test_assets();
+    let source = "- level 1\n  - level 2\n    - level 3\n      - level 4\n        - level 5\n          - level 6\n";
+    let bullet_symbols = ["-", "+", "*", "·", "o"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let parsed = parse_markdown_with_width_and_bullets(
+        source,
+        &ss,
+        &theme,
+        80,
+        &test_md_theme(),
+        false,
+        true,
+        true,
+        &bullet_symbols,
+    );
+
+    assert_eq!(
+        rendered_non_empty_lines(&parsed.lines),
+        vec![
+            "- level 1",
+            "  + level 2",
+            "    * level 3",
+            "      · level 4",
+            "        o level 5",
+            "          o level 6",
+        ]
+    );
+}
+
+#[test]
+fn configured_bullet_spacing_and_wrapped_indentation_are_preserved() {
+    let (ss, theme) = test_assets();
+    let source =
+        "- First item with enough words to wrap across lines and align continuation text.\n";
+    let bullet_symbols = vec!["-".to_string()];
+    let parsed = parse_markdown_with_width_and_bullets(
+        source,
+        &ss,
+        &theme,
+        26,
+        &test_md_theme(),
+        false,
+        true,
+        true,
+        &bullet_symbols,
+    );
+    let rendered = rendered_non_empty_lines(&parsed.lines);
+
+    assert!(rendered[0].starts_with("- First item"));
+    assert!(rendered[1].starts_with("  "));
+    assert!(!rendered[1].starts_with("-"));
+}
+
+#[test]
+fn configured_bullets_do_not_change_ordered_or_task_markers() {
+    let (ss, theme) = test_assets();
+    let source = "- unordered\n\n1. ordered\n\n- [x] checked task\n";
+    let bullet_symbols = vec!["~".to_string()];
+    let parsed = parse_markdown_with_width_and_bullets(
+        source,
+        &ss,
+        &theme,
+        80,
+        &test_md_theme(),
+        false,
+        true,
+        true,
+        &bullet_symbols,
+    );
+    let rendered = rendered_non_empty_lines(&parsed.lines);
+
+    assert!(rendered.contains(&"~ unordered".to_string()));
+    assert!(rendered.contains(&"1. ordered".to_string()));
+    assert!(rendered.iter().any(|line| {
+        line.contains("checked task")
+            && (line.contains(TASK_CHECKED) || line.contains(TASK_CHECKED_ALT))
+    }));
+}
+
+#[test]
 fn tight_nested_list_unordered_parent_with_ordered_children() {
     let (ss, theme) = test_assets();
     let src = "- parent\n  1. first\n  2. second\n";
@@ -308,5 +393,162 @@ fn code_block_after_continuation_line_in_tight_list_item_renders_below_it() {
         two_idx,
         one_idx + 1,
         "expected continuation line directly after first line"
+    );
+}
+
+#[test]
+fn definition_lists_render_documented_forms_and_styles() {
+    use ratatui::style::Modifier;
+
+    let (ss, theme) = test_assets();
+    let markdown_theme = test_md_theme();
+    let source = "First Term\n: first definition\n: second definition with [link](https://example.test)\n\nSecond Term\n  : indented definition\n";
+    let parsed =
+        parse_markdown_with_width(source, &ss, &theme, 80, &markdown_theme, false, true, false);
+    let rendered = rendered_non_empty_lines(&parsed.lines);
+
+    assert_eq!(
+        rendered,
+        [
+            "First Term",
+            "• first definition",
+            "• second definition with #link",
+            "Second Term",
+            "• indented definition",
+        ]
+    );
+
+    let term = parsed
+        .lines
+        .iter()
+        .find(|line| line_plain_text(line) == "First Term")
+        .unwrap();
+    let term_span = term
+        .spans
+        .iter()
+        .find(|span| span.content == "First Term")
+        .unwrap();
+    assert_eq!(term_span.style.fg, Some(markdown_theme.alert_note));
+    assert!(term_span.style.add_modifier.contains(Modifier::BOLD));
+
+    let definition = parsed
+        .lines
+        .iter()
+        .find(|line| line_plain_text(line) == "• first definition")
+        .unwrap();
+    assert_eq!(definition.spans[0].content, "• ");
+    assert_eq!(
+        definition.spans[0].style.fg,
+        Some(markdown_theme.alert_note)
+    );
+    assert_eq!(definition.spans[1].content, "first definition");
+    assert_eq!(definition.spans[1].style.fg, Some(markdown_theme.text));
+    let linked_row = parsed
+        .lines
+        .iter()
+        .position(|line| line_plain_text(line) == "• second definition with #link")
+        .unwrap();
+    assert!(parsed
+        .link_spans
+        .iter()
+        .any(|link_span| link_span.line_idx == linked_row));
+}
+
+#[test]
+fn definition_list_continuations_align_under_definition_text() {
+    let (ss, theme) = test_assets();
+    let source =
+        "Term\n: first definition line with enough words to wrap across rows\n  continuation line\n";
+    let parsed =
+        parse_markdown_with_width(source, &ss, &theme, 26, &test_md_theme(), false, true, true);
+    let rendered = rendered_non_empty_lines(&parsed.lines);
+    let first = rendered
+        .iter()
+        .position(|line| line.starts_with("• first definition"))
+        .unwrap();
+    let continuation = rendered
+        .iter()
+        .find(|line| line.contains("continuation line"))
+        .unwrap();
+
+    assert!(continuation.starts_with("  "), "{rendered:?}");
+    assert!(!continuation.contains('•'), "{rendered:?}");
+    assert!(
+        first
+            < rendered
+                .iter()
+                .position(|line| line == continuation)
+                .unwrap()
+    );
+    assert!(rendered[first + 1..]
+        .iter()
+        .take_while(|line| !line.contains("continuation line"))
+        .all(|line| line.starts_with("  ") && !line.contains('•')));
+}
+
+#[test]
+fn definition_list_bullets_follow_configuration_and_context() {
+    let (ss, theme) = test_assets();
+    let bullets = vec!["-".to_string(), "+".to_string()];
+    let root = parse_markdown_with_width_and_bullets(
+        "Term\n: definition\n",
+        &ss,
+        &theme,
+        80,
+        &test_md_theme(),
+        false,
+        true,
+        false,
+        &bullets,
+    );
+    assert_eq!(
+        rendered_non_empty_lines(&root.lines),
+        ["Term", "- definition"]
+    );
+
+    let nested = parse_markdown_with_width_and_bullets(
+        "- Term\n  : definition\n",
+        &ss,
+        &theme,
+        80,
+        &test_md_theme(),
+        false,
+        true,
+        false,
+        &bullets,
+    );
+    assert_eq!(
+        rendered_non_empty_lines(&nested.lines),
+        ["- Term", "  + definition"]
+    );
+
+    let quoted = parse_markdown_with_width(
+        "> Term\n> : definition\n",
+        &ss,
+        &theme,
+        80,
+        &test_md_theme(),
+        false,
+        true,
+        false,
+    );
+    assert_eq!(
+        rendered_non_empty_lines(&quoted.lines),
+        ["▏ Term", "▏ • definition"]
+    );
+
+    let callout = parse_markdown_with_width(
+        "> [!NOTE]\n>\n> Term\n> : definition\n",
+        &ss,
+        &theme,
+        80,
+        &test_md_theme(),
+        false,
+        true,
+        false,
+    );
+    assert_eq!(
+        rendered_non_empty_lines(&callout.lines),
+        ["▏ [i] Note", "▏ Term", "▏ • definition"]
     );
 }

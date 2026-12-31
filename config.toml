@@ -68,6 +68,18 @@ watch = false
 # Default: [] (Markdown only)
 # extras = ["txt", "csv", "rs", "java", "json", "yaml"]
 
+# Directories to skip in the fuzzy picker and file browser
+# Setting this replaces the built-in list and applies to both pickers.
+# Built-in list: .git, node_modules, target, .venv, venv, vendor, var, dist, build, .next, .cache
+# Default: built-in list for the fuzzy picker, none for the browser (use [] to skip no directories)
+# picker-ignored-dirs = [".git", ".venv", "node_modules", "vendor"]
+
+# Match file names and relative paths in the fuzzy picker
+# File name matches are ranked first, followed by path matches.
+# Path matches must be contiguous, e.g. "fiches" or "archive/no".
+# Default: false (match file names only)
+# fuzzy-match-path = false
+
 # Width of the file picker (fuzzy + file browser)
 # Accepted formats:
 #   "NN%":     percent of terminal width, converted to cells (ceil)
@@ -79,6 +91,12 @@ watch = false
 # Default: "78cells"
 # file-picker-width = "78cells"
 
+# Side of the TOC sidebar: "left" or "right"
+# Also moves the file list in diff mode.
+# Invalid values fall back to the default.
+# Default: "left"
+# toc-sidebar-position = "left"
+
 # Width of the TOC and file-list side panels
 # Accepted formats:
 #   "NN%":     percent of terminal width, converted to cells (ceil)
@@ -89,6 +107,14 @@ watch = false
 # Minimum: 20 cells. Maximum: 50% of terminal width.
 # Default: "30cells"
 # toc-filelist-width = "30cells"
+
+# Show the TOC sidebar when a document opens
+# Only shown for documents with headings, never in diff mode.
+# Can still be toggled interactively with 't'.
+# Priority: LEAF_TOC_ON_STARTUP > this setting > default (false)
+# Accepted env values: 1 = true, 0 = false (other values ignored)
+# Default: false
+# toc-on-startup = false
 
 # Show line numbers in the main document by default
 # Can still be toggled interactively with 'l' or 'Shift+L'.
@@ -130,6 +156,16 @@ watch = false
 # Any single non-space character. Set to "" to show no prefix.
 # Default: "#"
 # hyper-link-prefix = "#"
+
+# Symbol used for the scrollbar thumb.
+# Must be one visible grapheme with a rendered width of exactly one cell.
+# Default: "█"
+# scrollbar-thumb-symbol = "█"
+
+# Unordered-list symbols by depth. Deeper levels reuse the last symbol.
+# Each value must be one visible grapheme with a rendered width of one cell.
+# Default: ["•", "◦", "▸"]
+# list-bullet-symbols = ["•", "◦", "▸"]
 
 # Scroll the preview with Enter
 # Enter scrolls down and Alt+Enter scrolls up, one line at a time.

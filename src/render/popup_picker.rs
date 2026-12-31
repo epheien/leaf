@@ -8,6 +8,7 @@ use ratatui::{
     widgets::{Block, Borders, Padding, Paragraph},
     Frame,
 };
+use std::path::{Component, Path, PathBuf};
 
 use super::popup::{
     highlighted_picker_label, picker_truncation_message, popup_footer, popup_footer_line,
@@ -24,9 +25,61 @@ fn picker_area(f: &Frame, app: &mut App, height: u16) -> Rect {
     centered_rect(width, height, full)
 }
 
+struct ActiveFilePath {
+    normalized: PathBuf,
+    canonical: Option<PathBuf>,
+    current_dir: Option<PathBuf>,
+}
+
+impl ActiveFilePath {
+    fn from_app(app: &App) -> Option<Self> {
+        let path = app.filepath()?;
+        let current_dir = std::env::current_dir().ok();
+        Some(Self {
+            normalized: normalize_path(path, current_dir.as_deref()),
+            canonical: path.canonicalize().ok(),
+            current_dir,
+        })
+    }
+
+    fn matches(&self, path: &Path) -> bool {
+        let path = normalize_path(path, self.current_dir.as_deref());
+        path == self.normalized || self.canonical.as_ref().is_some_and(|p| p == &path)
+    }
+}
+
+fn normalize_path(path: &Path, current_dir: Option<&Path>) -> PathBuf {
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Some(current_dir) = current_dir {
+        current_dir.join(path)
+    } else {
+        path.to_path_buf()
+    };
+    let is_absolute = path.is_absolute();
+    let mut normalized = PathBuf::new();
+
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if normalized.file_name().is_some() {
+                    normalized.pop();
+                } else if !is_absolute {
+                    normalized.push(component.as_os_str());
+                }
+            }
+            component => normalized.push(component.as_os_str()),
+        }
+    }
+
+    normalized
+}
+
 pub(super) fn render_file_popup(f: &mut Frame, app: &mut App) {
     let theme = app_theme();
     let area = picker_area(f, app, 20);
+    let active_file_path = ActiveFilePath::from_app(app);
     let title_style = Style::default()
         .fg(theme.markdown.heading_2)
         .add_modifier(Modifier::BOLD);
@@ -116,6 +169,9 @@ pub(super) fn render_file_popup(f: &mut Frame, app: &mut App) {
             } else {
                 theme.ui.toc_bg
             };
+            let is_active_file = active_file_path
+                .as_ref()
+                .is_some_and(|path| path.matches(entry.path()));
             let marker = if selected { "▎ " } else { "  " };
             let label_spans = if app.is_fuzzy_file_picker() {
                 highlighted_picker_label(
@@ -123,12 +179,17 @@ pub(super) fn render_file_popup(f: &mut Frame, app: &mut App) {
                     app.file_picker_match_positions(actual_idx),
                     bg,
                     selected,
+                    is_active_file,
                 )
             } else {
                 vec![Span::styled(
                     entry.label().to_string(),
                     Style::default()
-                        .fg(theme.ui.toc_primary_inactive)
+                        .fg(if is_active_file {
+                            theme.ui.toc_primary_active
+                        } else {
+                            theme.ui.toc_primary_inactive
+                        })
                         .bg(bg)
                         .add_modifier(if selected {
                             Modifier::BOLD
@@ -204,9 +265,11 @@ pub(super) fn render_picker_loading_popup(f: &mut Frame, app: &mut App) {
     );
     let inner_height = area.height.saturating_sub(2) as usize;
     let message = if is_failed {
-        app.picker_load_error().unwrap_or("Failed to load files")
+        Some(app.picker_load_error().unwrap_or("Failed to load files"))
+    } else if app.is_picker_loading_message_visible() {
+        Some("Indexing markdown files...")
     } else {
-        "Indexing markdown files..."
+        None
     };
 
     let mut lines = vec![
@@ -244,10 +307,12 @@ pub(super) fn render_picker_loading_popup(f: &mut Frame, app: &mut App) {
     }
 
     lines.push(Line::from(""));
-    lines.push(Line::from(vec![Span::styled(
-        message,
-        Style::default().fg(theme.ui.toc_primary_inactive),
-    )]));
+    if let Some(message) = message {
+        lines.push(Line::from(vec![Span::styled(
+            message,
+            Style::default().fg(theme.ui.toc_primary_inactive),
+        )]));
+    }
 
     while lines.len() < inner_height.saturating_sub(2) {
         lines.push(Line::from(""));
@@ -311,11 +376,12 @@ fn truncate_middle(path: &str, max_width: usize) -> String {
 }
 
 fn history_entry_spans(
-    path: &std::path::Path,
+    path: &Path,
     match_positions: &[usize],
     max_width: usize,
     bg: ratatui::style::Color,
     selected: bool,
+    is_active_file: bool,
     theme: &crate::theme::AppTheme,
 ) -> Vec<Span<'static>> {
     use std::path::MAIN_SEPARATOR;
@@ -327,7 +393,11 @@ fn history_entry_spans(
         .unwrap_or_default();
 
     let default_style = Style::default()
-        .fg(theme.ui.toc_primary_inactive)
+        .fg(if is_active_file {
+            theme.ui.toc_primary_active
+        } else {
+            theme.ui.toc_primary_inactive
+        })
         .bg(bg)
         .add_modifier(if selected {
             Modifier::BOLD
@@ -364,6 +434,7 @@ fn history_entry_spans(
             match_positions,
             bg,
             selected,
+            is_active_file,
         ));
         return spans;
     }
@@ -377,6 +448,7 @@ fn history_entry_spans(
             match_positions,
             bg,
             selected,
+            is_active_file,
         ));
         return spans;
     }
@@ -390,6 +462,7 @@ fn history_entry_spans(
 pub(super) fn render_history_popup(f: &mut Frame, app: &mut App) {
     let theme = app_theme();
     let area = picker_area(f, app, 17);
+    let active_file_path = ActiveFilePath::from_app(app);
     let title_style = Style::default()
         .fg(theme.markdown.heading_2)
         .add_modifier(Modifier::BOLD);
@@ -461,6 +534,9 @@ pub(super) fn render_history_popup(f: &mut Frame, app: &mut App) {
             } else {
                 theme.ui.toc_bg
             };
+            let is_active_file = active_file_path
+                .as_ref()
+                .is_some_and(|path| path.matches(&entry.path));
             let marker = if selected { "▎ " } else { "  " };
             let modifier = if selected {
                 Modifier::BOLD
@@ -480,6 +556,7 @@ pub(super) fn render_history_popup(f: &mut Frame, app: &mut App) {
                 label_max,
                 bg,
                 selected,
+                is_active_file,
                 &theme,
             ));
             lines.push(Line::from(spans));
@@ -537,11 +614,13 @@ pub(super) fn render_history_loading_popup(f: &mut Frame, app: &mut App) {
             ),
         ]),
         Line::from(""),
-        Line::from(vec![Span::styled(
+    ];
+    if app.is_picker_loading_message_visible() {
+        lines.push(Line::from(vec![Span::styled(
             MSG_LOADING_FILE_HISTORY,
             Style::default().fg(theme.ui.toc_primary_inactive),
-        )]),
-    ];
+        )]));
+    }
 
     while lines.len() < inner_height.saturating_sub(2) {
         lines.push(Line::from(""));

@@ -35,6 +35,7 @@ mod markdown_blocks;
 mod markdown_callouts;
 mod markdown_embedded;
 mod markdown_footnotes;
+mod markdown_html_pre;
 mod markdown_html_tag;
 mod markdown_links;
 mod markdown_list_blocks;
@@ -52,6 +53,7 @@ mod render_hunk_header;
 mod render_intra_line;
 mod render_popup;
 mod render_preview;
+mod render_scrollbar;
 mod render_split_body;
 mod render_split_frame;
 mod render_sticky;
@@ -65,7 +67,7 @@ mod wrapping;
 pub(super) static THEME_TEST_LOCK: RwLock<()> = RwLock::new(());
 
 static SYNTAX_SET: LazyLock<Arc<SyntaxSet>> =
-    LazyLock::new(|| Arc::new(SyntaxSet::load_defaults_newlines()));
+    LazyLock::new(|| Arc::new(two_face::syntax::extra_newlines()));
 static THEME_SET: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
 
 pub(super) fn test_syntax_set() -> Arc<SyntaxSet> {

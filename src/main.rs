@@ -31,7 +31,9 @@ mod update;
 
 use app::{mode::detect_mode, App, AppConfig, AppMode};
 use cli::{parse_cli, print_usage, print_version, CliOptions};
-use markdown::{hash_str, parse_markdown_with_width, read_file_state, DEFAULT_RENDER_WIDTH};
+use markdown::{
+    hash_str, parse_markdown_with_width_and_bullets, read_file_state, DEFAULT_RENDER_WIDTH,
+};
 use runtime::run;
 use terminal::{finish_with_restore, TerminalSession};
 use theme::{
@@ -62,6 +64,8 @@ pub(crate) use render::wrap_path_lines;
 pub(crate) use resolve_main_line_numbers as test_resolve_main_line_numbers;
 #[cfg(test)]
 pub(crate) use resolve_tab_title_length_n as test_resolve_tab_title_length_n;
+#[cfg(test)]
+pub(crate) use resolve_toc_on_startup as test_resolve_toc_on_startup;
 #[cfg(test)]
 pub(crate) use runtime::should_handle_key;
 #[cfg(test)]
@@ -197,6 +201,12 @@ fn env_bool(name: &str) -> Option<bool> {
 
 fn resolve_main_line_numbers(config_value: Option<bool>) -> bool {
     env_bool("LEAF_MAIN_LINE_NUMBERS")
+        .or(config_value)
+        .unwrap_or(false)
+}
+
+fn resolve_toc_on_startup(config_value: Option<bool>) -> bool {
+    env_bool("LEAF_TOC_ON_STARTUP")
         .or(config_value)
         .unwrap_or(false)
 }
@@ -353,6 +363,7 @@ fn main() -> Result<()> {
     let CliOptions {
         picker,
         watch: watch_from_cli,
+        no_mouse,
         debug_input,
         file_arg,
         theme: cli_theme,
@@ -406,6 +417,7 @@ fn main() -> Result<()> {
     let tab_title_max_filename_len = tab_title_length.and_then(tab_title_n_to_max_filename_len);
     let file_picker_width = resolve_file_picker_width(user_config.file_picker_width);
     let toc_filelist_width = resolve_toc_filelist_width(user_config.toc_filelist_width);
+    let toc_on_startup = resolve_toc_on_startup(user_config.toc_on_startup);
     if let Some(prefix) = &user_config.hyper_link_prefix {
         markdown::set_link_marker(prefix);
     }
@@ -550,7 +562,7 @@ fn main() -> Result<()> {
     let is_file_input = filepath.is_some();
     let watch = watch_from_cli || (watch_from_config && is_file_input);
 
-    let ss_arc = std::sync::Arc::new(SyntaxSet::load_defaults_newlines());
+    let ss_arc = std::sync::Arc::new(two_face::syntax::extra_newlines());
     let ss: &SyntaxSet = &ss_arc;
     let ts = ThemeSet::load_defaults();
     append_config_warning(
@@ -582,6 +594,10 @@ fn main() -> Result<()> {
         .unwrap_or("");
     let plain_text_file = App::is_plain_text_extension(ext);
     let keep_soft_breaks = App::default_keep_soft_breaks(keep_soft_breaks_pref, plain_text_file);
+    let syntax_key = filepath
+        .as_deref()
+        .map(markdown::syntax_key)
+        .unwrap_or_default();
 
     let app_mode = match mode_hint {
         Some(m) => m,
@@ -595,7 +611,7 @@ fn main() -> Result<()> {
     };
     let (src, file_mode) = match app_mode {
         AppMode::Diff => (src, false),
-        AppMode::Document => App::wrap_as_code_block(src, ext, ss),
+        AppMode::Document => App::wrap_as_code_block(src, &syntax_key, ss),
     };
 
     if let Some(ref spec) = inline_spec {
@@ -608,7 +624,8 @@ fn main() -> Result<()> {
         let format = inline::resolve_format(spec, is_tty);
 
         let at = app_theme();
-        let mut parsed = parse_markdown_with_width(
+        let list_bullet_symbols = user_config.resolved_list_bullet_symbols();
+        let mut parsed = parse_markdown_with_width_and_bullets(
             &src,
             ss,
             &theme,
@@ -617,6 +634,7 @@ fn main() -> Result<()> {
             file_mode,
             code_line_numbers,
             keep_soft_breaks,
+            &list_bullet_symbols,
         );
 
         while parsed.lines.last().is_some_and(|l| {
@@ -634,6 +652,7 @@ fn main() -> Result<()> {
 
     let diff_files = matches!(app_mode, AppMode::Diff).then(|| diff::parse_unified_diff(&src));
     let at = app_theme();
+    let list_bullet_symbols = user_config.resolved_list_bullet_symbols();
     let mut images = images::Images::detect();
     let parsed = if diff_files.is_some() {
         crate::markdown::ParseResult::default()
@@ -647,6 +666,7 @@ fn main() -> Result<()> {
             file_mode,
             code_line_numbers,
             keep_soft_breaks,
+            &list_bullet_symbols,
             &mut |graphic, width| {
                 images.as_mut().map_or_else(Vec::new, |images| {
                     images.layout(filepath.as_deref(), graphic, width)
@@ -678,6 +698,8 @@ fn main() -> Result<()> {
         },
     );
     app.images = images;
+    app.set_scrollbar_thumb_symbol(user_config.resolved_scrollbar_thumb_symbol().to_string());
+    app.set_list_bullet_symbols(list_bullet_symbols);
     app.set_diff_line_numbers(main_line_numbers);
     app.set_links(link_urls, link_spans);
     app.set_code_blocks(code_blocks);
@@ -710,6 +732,7 @@ fn main() -> Result<()> {
     app.set_tab_title_length(tab_title_length);
     app.set_file_picker_width(file_picker_width);
     app.set_toc_width(toc_filelist_width);
+    app.set_toc_visible(toc_on_startup);
     app.set_file_history_length(effective_file_history_length);
     if let Some(was) = history_clamped_from {
         app.set_history_flash(app::HistoryFlash::LengthCapped { was });
@@ -720,14 +743,18 @@ fn main() -> Result<()> {
         app.set_history_error_receiver(history_err_rx);
     }
     app.set_page_scroll_size(user_config.resolved_page_scroll_size());
+    app.set_sidebar_position(user_config.resolved_toc_sidebar_position());
     app.set_extras(user_config.extras);
+    app.set_fuzzy_match_path(user_config.fuzzy_match_path.unwrap_or(false));
     app.set_file_mode(file_mode);
     app.set_editor_config(Some(resolved_editor));
+    app.set_picker_ignored_dirs(user_config.picker_ignored_dirs);
     app.set_line_numbers_visible(main_line_numbers);
     app.set_code_line_numbers(code_line_numbers);
     app.set_keep_soft_breaks(keep_soft_breaks_pref);
     app.set_plain_text_file(plain_text_file);
     app.set_scroll_with_enter(user_config.scroll_with_enter.unwrap_or(false));
+    app.set_mouse_capture(!no_mouse);
     app.set_config_warning(config_warning);
     if let Some(dir) = dir_arg {
         app.set_dir_arg(dir);
@@ -759,7 +786,7 @@ fn main() -> Result<()> {
     let mut stdout = io::stdout();
     terminal::set_tab_title(app.title_filename(), app.tab_title_max_filename_len());
     runtime::debug_log(debug_input, "terminal enter start");
-    let mut session = TerminalSession::enter(&mut stdout)?;
+    let mut session = TerminalSession::enter(&mut stdout, app.is_mouse_capture_enabled())?;
     runtime::debug_log(debug_input, "terminal enter done");
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
     runtime::debug_log(debug_input, "terminal new done");

@@ -4,6 +4,7 @@ mod fences;
 mod footnotes;
 mod frontmatter;
 mod highlight;
+mod html;
 mod html_images;
 mod latex;
 mod links;
@@ -21,7 +22,7 @@ mod wrapping;
 pub(crate) use highlight::{highlight_line, highlight_matches_only};
 pub(crate) use latex::to_unicode as math_text;
 pub(crate) use links::{is_markdown_extension, relative_markdown_path, LinkId, LinkSpan};
-pub(crate) use syntax::resolve_syntax;
+pub(crate) use syntax::{resolve_syntax, syntax_key};
 use tables::{handle_table_event, start_table, TableBuf};
 #[cfg(test)]
 pub(crate) use width::line_plain_text;
@@ -58,20 +59,20 @@ pub(crate) use callouts::is_callout_icon;
 use callouts::{callout_color, callout_icon, callout_title_style, CalloutTitle, TitleStep};
 use fences::normalize_code_fences;
 pub(crate) use footnotes::is_footnote_number;
-use links::{emit_linked_line, LinkedSpan};
+use html::{starts_with_pre, PreBlock};
+use links::{emit_linked_line, register_link, LinkedSpan};
 use lists::{
-    end_item, end_list, flush_list_item_spans, list_item_prefix, start_item, start_list, ItemState,
-    ListKind,
+    definition_item_prefixes, end_item, end_list, flush_list_item_spans, list_item_prefix,
+    start_item, start_list, ItemState, ListKind,
 };
 pub(crate) use lists::{
-    is_ordered_marker, BULLET_DEEP, BULLET_L1, BULLET_L2, TASK_CHECKED, TASK_CHECKED_ALT,
-    TASK_UNCHECKED,
+    is_ordered_marker, DEFAULT_LIST_BULLET_SYMBOLS, TASK_CHECKED, TASK_CHECKED_ALT, TASK_UNCHECKED,
 };
 use markers::push_custom_marker_spans;
 use spans::{
     append_html_style_text, handle_html_tag_event, handle_inline_style_event, inline_latex_span,
-    inline_text_style, push_inline_code_span, push_mark_span, HtmlBufferKind, HtmlStyleBuffer,
-    HtmlTagOutcome, InlineStyleState,
+    inline_text_style, normalize_html_tag, push_inline_code_span, push_link_marker, push_mark_span,
+    HtmlBufferKind, HtmlStyleBuffer, HtmlTagName, HtmlTagOutcome, InlineStyleState,
 };
 
 pub(crate) const DEFAULT_LINK_MARKER: &str = "#";
@@ -96,6 +97,17 @@ pub(super) enum LastBlock {
     Other,
     Paragraph,
     Blockquote,
+}
+
+struct LeadingBrHtmlBlock {
+    pending_source_line: Option<usize>,
+    collecting_text: bool,
+}
+
+#[derive(Default)]
+pub(super) struct DefinitionListFrame {
+    in_definition: bool,
+    marker_emitted: bool,
 }
 
 pub(crate) fn hash_str(text: &str) -> u64 {
@@ -183,18 +195,30 @@ fn end_paragraph(
     render_width: usize,
     theme: &MarkdownTheme,
     marker_colors: &[Option<Color>],
+    definition_lists: &mut [DefinitionListFrame],
+    bullet_symbols: &[String],
+    in_definition_title: bool,
 ) {
-    flush_wrapped_spans(
+    let in_definition = in_definition_title
+        || definition_lists
+            .last()
+            .is_some_and(|frame| frame.in_definition);
+    flush_spans_in_context(
         lines,
         ranges,
         spans,
         blockquote_depth,
         list_stack,
         item_stack,
+        definition_lists,
+        bullet_symbols,
         render_width,
         theme,
         marker_colors,
     );
+    if in_definition {
+        return;
+    }
     let gap = if blockquote_depth > 0 {
         if !item_stack.is_empty() {
             Line::from(list_item_prefix(
@@ -214,13 +238,52 @@ fn end_paragraph(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn flush_pending_inline_if_any(
+fn context_prefixes(
+    blockquote_depth: usize,
+    list_stack: &[ListKind],
+    item_stack: &mut [ItemState],
+    definition_lists: &mut [DefinitionListFrame],
+    bullet_symbols: &[String],
+    theme: &MarkdownTheme,
+    marker_colors: &[Option<Color>],
+) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
+    if let Some(definition) = definition_lists
+        .last_mut()
+        .filter(|definition| definition.in_definition)
+    {
+        let marker_emitted = std::mem::replace(&mut definition.marker_emitted, true);
+        return definition_item_prefixes(
+            blockquote_depth,
+            list_stack,
+            item_stack,
+            bullet_symbols,
+            marker_emitted,
+            theme,
+            marker_colors,
+        );
+    }
+    let mut prefix = || {
+        list_item_prefix(
+            blockquote_depth,
+            list_stack,
+            item_stack,
+            theme,
+            marker_colors,
+        )
+    };
+    (prefix(), prefix())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flush_spans_in_context(
     lines: &mut Vec<Line<'static>>,
     ranges: &mut Vec<LinkSpan>,
     spans: &mut Vec<LinkedSpan>,
     blockquote_depth: usize,
     list_stack: &[ListKind],
     item_stack: &mut [ItemState],
+    definition_lists: &mut [DefinitionListFrame],
+    bullet_symbols: &[String],
     render_width: usize,
     theme: &MarkdownTheme,
     marker_colors: &[Option<Color>],
@@ -228,16 +291,22 @@ fn flush_pending_inline_if_any(
     if spans.is_empty() {
         return false;
     }
-    flush_wrapped_spans(
-        lines,
-        ranges,
-        spans,
+    let (first_prefix, continuation_prefix) = context_prefixes(
         blockquote_depth,
         list_stack,
         item_stack,
-        render_width,
+        definition_lists,
+        bullet_symbols,
         theme,
         marker_colors,
+    );
+    wrapping::push_wrapped_prefixed_lines(
+        lines,
+        ranges,
+        spans,
+        first_prefix,
+        continuation_prefix,
+        render_width,
     );
     true
 }
@@ -341,6 +410,53 @@ fn close_inline_block(
     inline.reset_html_counters();
 }
 
+fn normalize_html_block_text(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn soft_break_joiner_between(previous_text: &str, next_text: &str) -> &'static str {
+    let previous = previous_text.chars().next_back();
+    let next = next_text
+        .chars()
+        .find(|character| !matches!(character, ' ' | '\t' | '>'));
+    width::soft_break_joiner(previous, next)
+}
+
+fn html_block_lines<'a>(
+    raw: &'a str,
+    source_offset: usize,
+) -> impl Iterator<Item = (usize, &'a str)> + 'a {
+    let mut line_offset = source_offset;
+    raw.split_inclusive('\n').map(move |line| {
+        let source_offset = line_offset;
+        line_offset += line.len();
+        (source_offset, line.strip_suffix('\n').unwrap_or(line))
+    })
+}
+
+fn leading_br_html_block_text<'a>(
+    raw: &'a str,
+    source: &str,
+    offset: usize,
+) -> Option<(usize, &'a str)> {
+    let prefix = source.get(..offset)?;
+    let (previous_lines, current_line_prefix) = prefix.rsplit_once('\n').unwrap_or(("", prefix));
+    let previous_line = previous_lines.rsplit('\n').next().unwrap_or("");
+    if !current_line_prefix.trim().is_empty() || !previous_line.trim().is_empty() {
+        return None;
+    }
+
+    let (tag, body, text_offset) = match raw.split_once('\n') {
+        Some((tag, body)) => (tag, body, tag.len() + 1),
+        None => (raw, "", raw.len()),
+    };
+    if !matches!(normalize_html_tag(tag), Some((HtmlTagName::Br, true))) || body.contains('<') {
+        return None;
+    }
+
+    Some((text_offset, body))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn push_text_event(
     spans: &mut Vec<LinkedSpan>,
@@ -350,6 +466,7 @@ fn push_text_event(
     theme: &MarkdownTheme,
     blockquote_depth: usize,
     inline: InlineStyleState,
+    definition_title: bool,
     html_style_buffer: &mut HtmlStyleBuffer,
 ) {
     if text.is_empty() {
@@ -364,7 +481,7 @@ fn push_text_event(
         return;
     }
 
-    let fallback = inline_text_style(theme, blockquote_depth, inline);
+    let fallback = inline_text_style(theme, blockquote_depth, inline, definition_title);
     push_custom_marker_spans(text, CUSTOM_MARKERS, fallback, theme, inline.link_id, spans);
 }
 
@@ -438,6 +555,7 @@ pub(crate) fn parse_markdown(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_markdown_with_width(
     src: &str,
@@ -449,6 +567,31 @@ pub(crate) fn parse_markdown_with_width(
     code_line_numbers: bool,
     keep_soft_breaks: bool,
 ) -> ParseResult {
+    parse_markdown_with_width_and_bullets(
+        src,
+        ss,
+        theme,
+        render_width,
+        theme_colors,
+        file_mode,
+        code_line_numbers,
+        keep_soft_breaks,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn parse_markdown_with_width_and_bullets(
+    src: &str,
+    ss: &syntect::parsing::SyntaxSet,
+    theme: &syntect::highlighting::Theme,
+    render_width: usize,
+    theme_colors: &MarkdownTheme,
+    file_mode: bool,
+    code_line_numbers: bool,
+    keep_soft_breaks: bool,
+    bullet_symbols: &[String],
+) -> ParseResult {
     parse_markdown_with_images(
         src,
         ss,
@@ -458,6 +601,7 @@ pub(crate) fn parse_markdown_with_width(
         file_mode,
         code_line_numbers,
         keep_soft_breaks,
+        bullet_symbols,
         &mut |_, _| Vec::new(),
     )
 }
@@ -472,12 +616,13 @@ pub(crate) fn parse_markdown_with_images(
     file_mode: bool,
     code_line_numbers: bool,
     keep_soft_breaks: bool,
+    bullet_symbols: &[String],
     graphics: &mut RenderGraphic<'_>,
 ) -> ParseResult {
     let original_src = src;
     let (src, fm_pairs) = frontmatter::extract_frontmatter(src);
     let fm_byte_count = original_src.len() - src.len();
-    let fm_line_count = original_src[..fm_byte_count].matches('\n').count();
+    let fm_line_count = frontmatter::count_line_breaks(&original_src[..fm_byte_count]);
     let file_mode_offset = if file_mode { 1usize } else { 0 };
 
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -486,7 +631,7 @@ pub(crate) fn parse_markdown_with_images(
     if let Some(ref pairs) = fm_pairs {
         let vertical = frontmatter::is_vertical(pairs);
         let tb = TableBuf::from_key_value_pairs(pairs, vertical);
-        tb.render(render_width, &mut lines, &mut Vec::new());
+        tb.render(theme_colors, render_width, &mut lines, &mut Vec::new());
         state.mark_all_new(lines.len());
     }
     let mut toc: Vec<TocEntry> = Vec::new();
@@ -506,12 +651,16 @@ pub(crate) fn parse_markdown_with_images(
     let mut html_style_buffer: HtmlStyleBuffer = None;
     let mut list_stack: Vec<ListKind> = Vec::new();
     let mut item_stack: Vec<ItemState> = Vec::new();
+    let mut definition_lists: Vec<DefinitionListFrame> = Vec::new();
+    let mut in_definition_title = false;
     let mut table: Option<TableBuf> = None;
     let mut last_block = LastBlock::Other;
     let mut blockquote_colors: Vec<Option<Color>> = Vec::new();
     let mut callout_title: Option<CalloutTitle> = None;
     let mut prev_event_end: usize = 0;
     let mut footnotes = footnotes::FootnotesBuf::default();
+    let mut leading_br_html_block: Option<LeadingBrHtmlBlock> = None;
+    let mut pre_block: Option<PreBlock> = None;
 
     let normalized = normalize_code_fences(src);
     let line_starts = compute_line_starts(&normalized);
@@ -522,6 +671,31 @@ pub(crate) fn parse_markdown_with_images(
     for (mut ev, range) in Parser::new_ext(&normalized, parser_options).into_offset_iter() {
         state.truncate(lines.len());
         let mut before = lines.len();
+        if !matches!(&ev, MdEvent::Html(_)) {
+            if let Some(source_line) = leading_br_html_block
+                .take()
+                .and_then(|block| block.pending_source_line)
+            {
+                state.current_src_line = source_line;
+                end_paragraph(
+                    &mut lines,
+                    &mut link_spans,
+                    &mut spans,
+                    blockquote_depth,
+                    &list_stack,
+                    &mut item_stack,
+                    render_width,
+                    theme_colors,
+                    &blockquote_colors,
+                    &mut definition_lists,
+                    bullet_symbols,
+                    in_definition_title,
+                );
+                state.mark_wrapped(before, lines.len(), &lines);
+                before = lines.len();
+                last_block = LastBlock::Paragraph;
+            }
+        }
         let raw_line = byte_to_line(&line_starts, range.start);
         state.current_src_line = (raw_line + fm_line_count)
             .saturating_sub(file_mode_offset)
@@ -582,6 +756,13 @@ pub(crate) fn parse_markdown_with_images(
         } else {
             blockquote_depth
         };
+        if let Some(block) = pre_block.as_mut() {
+            if let MdEvent::Html(text) | MdEvent::Text(text) = &ev {
+                block.push(text, state.current_src_line);
+                prev_event_end = range.end;
+                continue;
+            }
+        }
         match &ev {
             MdEvent::Start(Tag::Image { dest_url, .. }) => {
                 pending_image_rows.extend(graphics(Graphic::Image(dest_url), render_width))
@@ -615,11 +796,9 @@ pub(crate) fn parse_markdown_with_images(
             && handle_table_event(
                 &mut table,
                 &ev,
-                &mut lines,
-                render_width,
                 &mut link_urls,
-                &mut link_spans,
                 &mut |tex| inline_latex_span(tex, theme_colors, graphics),
+                |table| table.render(theme_colors, render_width, &mut lines, &mut link_spans),
             )
         {
             if lines.len() > before {
@@ -649,8 +828,13 @@ pub(crate) fn parse_markdown_with_images(
         let soft_break_flushed = !in_code && keep_soft_breaks && matches!(ev, MdEvent::SoftBreak);
         let image_boundary = matches!(
             ev,
-            MdEvent::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item)
-                | MdEvent::HardBreak
+            MdEvent::End(
+                TagEnd::Paragraph
+                    | TagEnd::Heading(_)
+                    | TagEnd::Item
+                    | TagEnd::DefinitionListTitle
+                    | TagEnd::DefinitionListDefinition
+            ) | MdEvent::HardBreak
         ) || soft_break_flushed;
         match ev {
             MdEvent::Start(Tag::Table(aligns)) => {
@@ -699,18 +883,23 @@ pub(crate) fn parse_markdown_with_images(
                     render_width,
                     theme_colors,
                     &blockquote_colors,
+                    &mut definition_lists,
+                    bullet_symbols,
+                    in_definition_title,
                 );
                 wraps = true;
                 last_block = LastBlock::Paragraph;
             }
             MdEvent::Start(Tag::CodeBlock(kind)) => {
-                if flush_pending_inline_if_any(
+                if flush_spans_in_context(
                     &mut lines,
                     &mut link_spans,
                     &mut spans,
                     blockquote_depth,
                     &list_stack,
                     &mut item_stack,
+                    &mut definition_lists,
+                    bullet_symbols,
                     render_width,
                     theme_colors,
                     &blockquote_colors,
@@ -811,13 +1000,15 @@ pub(crate) fn parse_markdown_with_images(
                 push_inline_code_span(&mut spans, text.as_ref(), theme_colors, inline.link_id);
             }
             MdEvent::Start(Tag::BlockQuote(_)) => {
-                if flush_pending_inline_if_any(
+                if flush_spans_in_context(
                     &mut lines,
                     &mut link_spans,
                     &mut spans,
                     blockquote_depth,
                     &list_stack,
                     &mut item_stack,
+                    &mut definition_lists,
+                    bullet_symbols,
                     render_width,
                     theme_colors,
                     &blockquote_colors,
@@ -867,6 +1058,131 @@ pub(crate) fn parse_markdown_with_images(
                 wraps = true;
                 last_block = LastBlock::Blockquote;
             }
+            MdEvent::Start(Tag::DefinitionList) => {
+                if flush_spans_in_context(
+                    &mut lines,
+                    &mut link_spans,
+                    &mut spans,
+                    blockquote_depth,
+                    &list_stack,
+                    &mut item_stack,
+                    &mut definition_lists,
+                    bullet_symbols,
+                    render_width,
+                    theme_colors,
+                    &blockquote_colors,
+                ) {
+                    wraps = true;
+                }
+                trim_paragraph_gap_before_block(&mut lines, &mut link_spans, last_block);
+                definition_lists.push(DefinitionListFrame::default());
+                last_block = LastBlock::Other;
+            }
+            MdEvent::End(TagEnd::DefinitionList) => {
+                let flushed = flush_spans_in_context(
+                    &mut lines,
+                    &mut link_spans,
+                    &mut spans,
+                    blockquote_depth,
+                    &list_stack,
+                    &mut item_stack,
+                    &mut definition_lists,
+                    bullet_symbols,
+                    render_width,
+                    theme_colors,
+                    &blockquote_colors,
+                );
+                definition_lists
+                    .pop()
+                    .expect("definition list end without a matching start");
+                let add_gap = list_stack.is_empty();
+                if add_gap {
+                    lines.push(Line::from(""));
+                }
+                wraps = flushed || add_gap;
+                last_block = LastBlock::Other;
+            }
+            MdEvent::Start(Tag::DefinitionListTitle) => {
+                if flush_spans_in_context(
+                    &mut lines,
+                    &mut link_spans,
+                    &mut spans,
+                    blockquote_depth,
+                    &list_stack,
+                    &mut item_stack,
+                    &mut definition_lists,
+                    bullet_symbols,
+                    render_width,
+                    theme_colors,
+                    &blockquote_colors,
+                ) {
+                    wraps = true;
+                }
+                in_definition_title = true;
+                last_block = LastBlock::Other;
+            }
+            MdEvent::End(TagEnd::DefinitionListTitle) => {
+                close_inline_block(
+                    &mut html_style_buffer,
+                    &mut spans,
+                    &mut inline,
+                    theme_colors,
+                );
+                in_definition_title = false;
+                if flush_spans_in_context(
+                    &mut lines,
+                    &mut link_spans,
+                    &mut spans,
+                    blockquote_depth,
+                    &list_stack,
+                    &mut item_stack,
+                    &mut definition_lists,
+                    bullet_symbols,
+                    render_width,
+                    theme_colors,
+                    &blockquote_colors,
+                ) {
+                    wraps = true;
+                }
+                last_block = LastBlock::Other;
+            }
+            MdEvent::Start(Tag::DefinitionListDefinition) => {
+                let definition = definition_lists
+                    .last_mut()
+                    .expect("definition outside a definition list");
+                definition.in_definition = true;
+                definition.marker_emitted = false;
+                last_block = LastBlock::Other;
+            }
+            MdEvent::End(TagEnd::DefinitionListDefinition) => {
+                close_inline_block(
+                    &mut html_style_buffer,
+                    &mut spans,
+                    &mut inline,
+                    theme_colors,
+                );
+                if flush_spans_in_context(
+                    &mut lines,
+                    &mut link_spans,
+                    &mut spans,
+                    blockquote_depth,
+                    &list_stack,
+                    &mut item_stack,
+                    &mut definition_lists,
+                    bullet_symbols,
+                    render_width,
+                    theme_colors,
+                    &blockquote_colors,
+                ) {
+                    wraps = true;
+                }
+                let definition = definition_lists
+                    .last_mut()
+                    .expect("definition end outside a definition list");
+                definition.in_definition = false;
+                definition.marker_emitted = false;
+                last_block = LastBlock::Other;
+            }
             MdEvent::Start(Tag::List(start)) => {
                 if !item_stack.is_empty() && !spans.is_empty() {
                     flush_list_item_spans(
@@ -888,6 +1204,7 @@ pub(crate) fn parse_markdown_with_images(
                     last_block,
                     &mut list_stack,
                     start,
+                    bullet_symbols,
                 );
                 last_block = LastBlock::Other;
             }
@@ -932,33 +1249,33 @@ pub(crate) fn parse_markdown_with_images(
                     theme_colors,
                     text_depth,
                     inline,
+                    in_definition_title,
                     &mut html_style_buffer,
                 );
             }
             MdEvent::SoftBreak if !in_code && !keep_soft_breaks => {
-                let prev = normalized[..range.start].chars().next_back();
-                let next = normalized[range.end..]
-                    .chars()
-                    .find(|c| !matches!(c, ' ' | '\t' | '>'));
                 push_text_event(
                     &mut spans,
                     &mut code_buf,
-                    width::soft_break_joiner(prev, next),
+                    soft_break_joiner_between(&normalized[..range.start], &normalized[range.end..]),
                     in_code,
                     theme_colors,
                     blockquote_depth,
                     inline,
+                    in_definition_title,
                     &mut html_style_buffer,
                 );
             }
             MdEvent::SoftBreak | MdEvent::HardBreak if !in_code => {
-                flush_wrapped_spans(
+                flush_spans_in_context(
                     &mut lines,
                     &mut link_spans,
                     &mut spans,
                     blockquote_depth,
                     &list_stack,
                     &mut item_stack,
+                    &mut definition_lists,
+                    bullet_symbols,
                     render_width,
                     theme_colors,
                     &blockquote_colors,
@@ -983,15 +1300,22 @@ pub(crate) fn parse_markdown_with_images(
                             );
                         }
                     }
+                    HtmlTagOutcome::OpenLink(url) => {
+                        inline.open_html_link(register_link(&mut link_urls, &url));
+                        push_link_marker(&mut spans, theme_colors, inline, text_depth);
+                    }
+                    HtmlTagOutcome::CloseLink => inline.close_html_link(),
                     HtmlTagOutcome::HardBreak => {
                         flush_html_style_buffer(&mut html_style_buffer, &mut spans, theme_colors);
-                        flush_wrapped_spans(
+                        flush_spans_in_context(
                             &mut lines,
                             &mut link_spans,
                             &mut spans,
                             blockquote_depth,
                             &list_stack,
                             &mut item_stack,
+                            &mut definition_lists,
+                            bullet_symbols,
                             render_width,
                             theme_colors,
                             &blockquote_colors,
@@ -1007,6 +1331,187 @@ pub(crate) fn parse_markdown_with_images(
                             theme_colors,
                             blockquote_depth,
                             inline,
+                            in_definition_title,
+                            &mut html_style_buffer,
+                        );
+                    }
+                }
+            }
+            MdEvent::Start(Tag::HtmlBlock) if starts_with_pre(&normalized[range.clone()]) => {
+                close_inline_block(
+                    &mut html_style_buffer,
+                    &mut spans,
+                    &mut inline,
+                    theme_colors,
+                );
+                wraps = flush_spans_in_context(
+                    &mut lines,
+                    &mut link_spans,
+                    &mut spans,
+                    blockquote_depth,
+                    &list_stack,
+                    &mut item_stack,
+                    &mut definition_lists,
+                    bullet_symbols,
+                    render_width,
+                    theme_colors,
+                    &blockquote_colors,
+                );
+                pre_block = Some(PreBlock::default());
+            }
+            MdEvent::End(TagEnd::HtmlBlock) => {
+                let pre_lines = pre_block
+                    .take()
+                    .map(|block| block.render(theme_colors, &mut link_urls))
+                    .unwrap_or_default();
+                if !pre_lines.is_empty() {
+                    for line in pre_lines {
+                        let (first_prefix, continuation_prefix) = context_prefixes(
+                            blockquote_depth,
+                            &list_stack,
+                            &mut item_stack,
+                            &mut definition_lists,
+                            bullet_symbols,
+                            theme_colors,
+                            &blockquote_colors,
+                        );
+                        wrapping::push_preformatted_line(
+                            &mut lines,
+                            &mut link_spans,
+                            &line.spans,
+                            first_prefix,
+                            continuation_prefix,
+                            render_width,
+                        );
+                        state.current_src_line = line.source_line;
+                        state.mark_line(lines.len());
+                    }
+                    end_paragraph(
+                        &mut lines,
+                        &mut link_spans,
+                        &mut spans,
+                        blockquote_depth,
+                        &list_stack,
+                        &mut item_stack,
+                        render_width,
+                        theme_colors,
+                        &blockquote_colors,
+                        &mut definition_lists,
+                        bullet_symbols,
+                        in_definition_title,
+                    );
+                    last_block = LastBlock::Other;
+                }
+            }
+            MdEvent::Html(raw) if !in_code => {
+                let block_text = if let Some(block) = leading_br_html_block.as_mut() {
+                    if !block.collecting_text || raw.as_ref().contains('<') {
+                        block.collecting_text = false;
+                        None
+                    } else {
+                        Some((range.start, raw.as_ref()))
+                    }
+                } else if let Some((text_offset, body)) =
+                    leading_br_html_block_text(raw.as_ref(), &normalized, range.start)
+                {
+                    close_inline_block(
+                        &mut html_style_buffer,
+                        &mut spans,
+                        &mut inline,
+                        theme_colors,
+                    );
+                    flush_spans_in_context(
+                        &mut lines,
+                        &mut link_spans,
+                        &mut spans,
+                        blockquote_depth,
+                        &list_stack,
+                        &mut item_stack,
+                        &mut definition_lists,
+                        bullet_symbols,
+                        render_width,
+                        theme_colors,
+                        &blockquote_colors,
+                    );
+                    state.mark_wrapped(before, lines.len(), &lines);
+                    before = lines.len();
+                    leading_br_html_block = Some(LeadingBrHtmlBlock {
+                        pending_source_line: None,
+                        collecting_text: true,
+                    });
+                    Some((range.start + text_offset, body))
+                } else {
+                    None
+                };
+
+                if let (Some((body_offset, body)), Some(block)) =
+                    (block_text, leading_br_html_block.as_mut())
+                {
+                    for (source_offset, raw_line) in html_block_lines(body, body_offset) {
+                        let text = normalize_html_block_text(raw_line);
+                        if text.is_empty() {
+                            continue;
+                        }
+
+                        let raw_line = byte_to_line(&line_starts, source_offset);
+                        let source_line = (raw_line + fm_line_count)
+                            .saturating_sub(file_mode_offset)
+                            .max(1);
+
+                        match (block.pending_source_line, keep_soft_breaks) {
+                            (Some(previous_source_line), true) => {
+                                state.current_src_line = previous_source_line;
+                                flush_spans_in_context(
+                                    &mut lines,
+                                    &mut link_spans,
+                                    &mut spans,
+                                    blockquote_depth,
+                                    &list_stack,
+                                    &mut item_stack,
+                                    &mut definition_lists,
+                                    bullet_symbols,
+                                    render_width,
+                                    theme_colors,
+                                    &blockquote_colors,
+                                );
+                                state.mark_wrapped(before, lines.len(), &lines);
+                                before = lines.len();
+                                state.soft_continuation = true;
+                                block.pending_source_line = Some(source_line);
+                            }
+                            (Some(_), false) => {
+                                let previous_text =
+                                    normalized[..source_offset].trim_end_matches(['\r', '\n']);
+                                push_text_event(
+                                    &mut spans,
+                                    &mut code_buf,
+                                    soft_break_joiner_between(
+                                        previous_text,
+                                        &normalized[source_offset..],
+                                    ),
+                                    in_code,
+                                    theme_colors,
+                                    text_depth,
+                                    inline,
+                                    in_definition_title,
+                                    &mut html_style_buffer,
+                                );
+                            }
+                            (None, _) => {
+                                block.pending_source_line = Some(source_line);
+                            }
+                        }
+
+                        state.current_src_line = source_line;
+                        push_text_event(
+                            &mut spans,
+                            &mut code_buf,
+                            &text,
+                            in_code,
+                            theme_colors,
+                            text_depth,
+                            inline,
+                            in_definition_title,
                             &mut html_style_buffer,
                         );
                     }
@@ -1020,7 +1525,19 @@ pub(crate) fn parse_markdown_with_images(
             }
             MdEvent::DisplayMath(text) => {
                 if !spans.is_empty() {
-                    emit_linked_line(&mut lines, &mut link_spans, std::mem::take(&mut spans));
+                    flush_spans_in_context(
+                        &mut lines,
+                        &mut link_spans,
+                        &mut spans,
+                        blockquote_depth,
+                        &list_stack,
+                        &mut item_stack,
+                        &mut definition_lists,
+                        bullet_symbols,
+                        render_width,
+                        theme_colors,
+                        &blockquote_colors,
+                    );
                 }
                 trim_paragraph_gap_before_block(&mut lines, &mut link_spans, last_block);
                 let raw_content = text.as_ref().trim().to_string();
@@ -1062,13 +1579,15 @@ pub(crate) fn parse_markdown_with_images(
                 footnotes::push_footnote_reference_span(&mut spans, n, theme_colors);
             }
             MdEvent::Start(Tag::FootnoteDefinition(label)) => {
-                if flush_pending_inline_if_any(
+                if flush_spans_in_context(
                     &mut lines,
                     &mut link_spans,
                     &mut spans,
                     blockquote_depth,
                     &list_stack,
                     &mut item_stack,
+                    &mut definition_lists,
+                    bullet_symbols,
                     render_width,
                     theme_colors,
                     &blockquote_colors,
@@ -1082,6 +1601,8 @@ pub(crate) fn parse_markdown_with_images(
                     &mut link_spans,
                     &mut list_stack,
                     &mut item_stack,
+                    &mut definition_lists,
+                    &mut in_definition_title,
                     &mut blockquote_depth,
                     &mut in_code,
                     &mut code_lang,
@@ -1098,13 +1619,15 @@ pub(crate) fn parse_markdown_with_images(
             }
             MdEvent::End(TagEnd::FootnoteDefinition) => {
                 if !spans.is_empty() {
-                    flush_wrapped_spans(
+                    flush_spans_in_context(
                         &mut lines,
                         &mut link_spans,
                         &mut spans,
                         blockquote_depth,
                         &list_stack,
                         &mut item_stack,
+                        &mut definition_lists,
+                        bullet_symbols,
                         render_width,
                         theme_colors,
                         &blockquote_colors,
@@ -1119,6 +1642,8 @@ pub(crate) fn parse_markdown_with_images(
                     &mut link_spans,
                     &mut list_stack,
                     &mut item_stack,
+                    &mut definition_lists,
+                    &mut in_definition_title,
                     &mut blockquote_depth,
                     &mut in_code,
                     &mut code_lang,
@@ -1148,6 +1673,12 @@ pub(crate) fn parse_markdown_with_images(
         prev_event_end = range.end;
     }
 
+    if let Some(source_line) = leading_br_html_block
+        .as_ref()
+        .and_then(|block| block.pending_source_line)
+    {
+        state.current_src_line = source_line;
+    }
     if !spans.is_empty() {
         emit_linked_line(&mut lines, &mut link_spans, spans);
         state.mark_all_new(lines.len());
@@ -1224,6 +1755,13 @@ impl LineMapState {
     pub(super) fn mark_all_new(&mut self, to: usize) {
         while self.line_number_map.len() < to {
             self.push(true);
+        }
+    }
+
+    fn mark_line(&mut self, to: usize) {
+        let from = self.line_number_map.len();
+        for row in from..to {
+            self.push(row == from);
         }
     }
 

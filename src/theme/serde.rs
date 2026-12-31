@@ -83,7 +83,7 @@ macro_rules! theme_overrides {
             pub(super) fn apply_to(&self, theme: &mut $theme) {
                 $(
                     if let Some(color) = self.$field {
-                        theme.$field = color.0;
+                        theme.$field = color.0.into();
                     }
                 )+
             }
@@ -95,6 +95,8 @@ theme_overrides!(UiThemeOverrides for UiTheme {
     toc_bg,
     toc_border,
     content_bg,
+    scrollbar_track,
+    scrollbar_thumb,
     scrollbar_hover,
     status_bg,
     status_separator,
@@ -150,6 +152,9 @@ theme_overrides!(DiffThemeOverrides for DiffTheme {
 });
 
 theme_overrides!(MarkdownThemeOverrides for MarkdownTheme {
+    italic_text,
+    underline_text,
+    strikethrough_text,
     search_highlight_bg,
     search_match_bg,
     code_gutter,
@@ -181,6 +186,7 @@ theme_overrides!(MarkdownThemeOverrides for MarkdownTheme {
     blockquote_text,
     text,
     strong_text,
+    muted_text,
     latex_inline_fg,
     latex_inline_bg,
     latex_block_fg,

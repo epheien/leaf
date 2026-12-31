@@ -1,8 +1,9 @@
 use crate::{
+    config::DEFAULT_SCROLLBAR_THUMB_SYMBOL,
     markdown::{
         build_searchable_lines,
         toc::{toc_levels, TocEntry},
-        CodeBlockInfo, LinkId, LinkSpan,
+        CodeBlockInfo, LinkId, LinkSpan, DEFAULT_LIST_BULLET_SYMBOLS,
     },
     render::{build_status_bar, build_toc_line_with_index, toc_header_line},
     theme::{app_theme, current_theme_selection, theme_preset_index},
@@ -59,7 +60,9 @@ mod diff_preview;
 mod diff_toggles;
 pub(crate) use diff_preview::build_preview_pair;
 #[cfg(test)]
-pub(crate) use diff_preview::{fetch_before, reconstruct_after_from_hunks};
+pub(crate) use diff_preview::{
+    build_preview_pair_with_sides, fetch_before, reconstruct_after_from_hunks,
+};
 
 mod flash;
 pub(crate) use flash::{
@@ -157,6 +160,8 @@ pub(crate) struct App {
     pub(super) lines: Vec<Line<'static>>,
     pub(super) plain_lines: Vec<String>,
     pub(super) scroll: usize,
+    pub(super) scrollbar_thumb_symbol: String,
+    pub(super) list_bullet_symbols: Vec<String>,
     pub(super) toc: Vec<TocEntry>,
     toc_visible: bool,
     line_number_map: Vec<usize>,
@@ -258,6 +263,7 @@ pub(crate) struct App {
     pub(super) mode: AppMode,
     pub(super) diff_state: Option<DiffState>,
     pub(crate) toc_width: crate::picker_width::PickerWidthSpec,
+    sidebar_position: crate::config::SidebarPosition,
     pub(crate) toc_dragging: bool,
     pub(crate) toc_hover_row: Option<u16>,
     pub(crate) diff_tree_dragging: bool,
@@ -322,6 +328,11 @@ impl App {
             lines,
             plain_lines,
             scroll: 0,
+            scrollbar_thumb_symbol: DEFAULT_SCROLLBAR_THUMB_SYMBOL.to_string(),
+            list_bullet_symbols: DEFAULT_LIST_BULLET_SYMBOLS
+                .iter()
+                .map(|symbol| (*symbol).to_owned())
+                .collect(),
             toc,
             toc_visible: false,
             line_number_map: Vec::new(),
@@ -378,12 +389,14 @@ impl App {
                 mode: FilePickerMode::Browser,
                 dir: PathBuf::from("."),
                 extras: Vec::new(),
+                match_path: false,
                 entries: Vec::new(),
                 filtered: Vec::new(),
                 match_positions: Vec::new(),
                 index: 0,
                 query: String::new(),
                 truncation: None,
+                ignored_dirs: None,
             },
             history_picker: HistoryPickerState::default(),
             pending_picker: PendingPicker::None,
@@ -455,6 +468,7 @@ impl App {
             mode: AppMode::Document,
             diff_state: None,
             toc_width: crate::picker_width::DEFAULT_TOC_FILELIST_WIDTH,
+            sidebar_position: crate::config::SidebarPosition::Left,
             toc_dragging: false,
             toc_hover_row: None,
             diff_tree_dragging: false,
@@ -470,8 +484,20 @@ impl App {
         self.file_picker.extras = extras;
     }
 
+    pub(crate) fn set_fuzzy_match_path(&mut self, value: bool) {
+        self.file_picker.match_path = value;
+    }
+
     pub(crate) fn set_file_mode(&mut self, file_mode: bool) {
         self.file_mode = file_mode;
+    }
+
+    pub(crate) fn set_picker_ignored_dirs(&mut self, dirs: Option<Vec<String>>) {
+        self.file_picker.ignored_dirs = dirs;
+    }
+
+    pub(crate) fn set_toc_visible(&mut self, value: bool) {
+        self.toc_visible = value;
     }
 
     pub(crate) fn set_line_numbers_visible(&mut self, value: bool) {
@@ -480,6 +506,14 @@ impl App {
 
     pub(crate) fn set_diff_line_numbers(&mut self, value: bool) {
         self.diff_line_numbers = value;
+    }
+
+    pub(crate) fn set_scrollbar_thumb_symbol(&mut self, value: String) {
+        self.scrollbar_thumb_symbol = value;
+    }
+
+    pub(crate) fn set_list_bullet_symbols(&mut self, value: Vec<String>) {
+        self.list_bullet_symbols = value;
     }
 
     pub(crate) fn set_code_line_numbers(&mut self, value: bool) {
@@ -540,6 +574,14 @@ impl App {
 
     pub(crate) fn set_toc_width(&mut self, value: crate::picker_width::PickerWidthSpec) {
         self.toc_width = value;
+    }
+
+    pub(crate) fn set_sidebar_position(&mut self, value: crate::config::SidebarPosition) {
+        self.sidebar_position = value;
+    }
+
+    pub(crate) fn sidebar_position(&self) -> crate::config::SidebarPosition {
+        self.sidebar_position
     }
 
     fn max_toc_content_width(area_width: u16) -> u16 {
@@ -621,6 +663,12 @@ impl App {
 
     pub(crate) fn is_mouse_capture_enabled(&self) -> bool {
         self.mouse_capture
+    }
+
+    pub(crate) fn set_mouse_capture(&mut self, enabled: bool) {
+        if self.mouse_capture != enabled {
+            self.toggle_mouse_capture();
+        }
     }
 
     pub(crate) fn toggle_mouse_capture(&mut self) -> bool {

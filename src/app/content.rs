@@ -100,8 +100,7 @@ impl App {
         let file_state = read_file_state(path);
         let content_hash = hash_str(&src);
         self.source = if self.file_mode {
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-            Self::fence_wrap(&src, ext)
+            Self::fence_wrap(&src, &crate::markdown::syntax_key(path))
         } else {
             src
         };
@@ -247,11 +246,9 @@ impl App {
         themes: &ThemeSet,
     ) {
         let ext = path
-            .as_ref()
-            .and_then(|p| p.extension())
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_string();
+            .as_deref()
+            .map(crate::markdown::syntax_key)
+            .unwrap_or_default();
         let detected_mode = if let Some(path) = &path {
             self.filename = super::path_label(path);
             if let Some(n) = self.file_history_length.filter(|n| *n > 0) {
@@ -394,6 +391,7 @@ impl App {
             self.file_mode,
             self.code_line_numbers,
             keep_soft_breaks,
+            &self.list_bullet_symbols,
             &mut |graphic, width| {
                 self.images
                     .as_mut()

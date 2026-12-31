@@ -15,9 +15,7 @@ use super::LastBlock;
 pub(crate) const TASK_CHECKED: &str = "☑ ";
 pub(crate) const TASK_CHECKED_ALT: &str = "☒ ";
 pub(crate) const TASK_UNCHECKED: &str = "☐ ";
-pub(crate) const BULLET_L1: &str = "• ";
-pub(crate) const BULLET_L2: &str = "◦ ";
-pub(crate) const BULLET_DEEP: &str = "▸ ";
+pub(crate) const DEFAULT_LIST_BULLET_SYMBOLS: [&str; 3] = ["•", "◦", "▸"];
 
 fn ordered_marker(n: u64) -> String {
     format!("{n}. ")
@@ -28,9 +26,8 @@ pub(crate) fn is_ordered_marker(text: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-#[derive(Clone, Copy)]
 pub(super) enum ListKind {
-    Unordered,
+    Unordered(String),
     Ordered(u64),
 }
 
@@ -72,13 +69,10 @@ pub(super) fn list_item_prefix(
             Some(true) if cfg!(target_os = "windows") => TASK_CHECKED_ALT.into(),
             Some(true) => TASK_CHECKED.into(),
             Some(false) => TASK_UNCHECKED.into(),
-            None => match list_stack.last().copied().unwrap_or(ListKind::Unordered) {
-                ListKind::Unordered => match depth {
-                    1 => BULLET_L1.into(),
-                    2 => BULLET_L2.into(),
-                    _ => BULLET_DEEP.into(),
-                },
-                ListKind::Ordered(n) => ordered_marker(n).into(),
+            None => match list_stack.last() {
+                Some(ListKind::Unordered(symbol)) => format!("{symbol} ").into(),
+                Some(ListKind::Ordered(n)) => ordered_marker(*n).into(),
+                None => format!("{} ", DEFAULT_LIST_BULLET_SYMBOLS[2]).into(),
             },
         };
         item.continuation_indent = 2 * depth.saturating_sub(1) + display_width(&marker);
@@ -87,13 +81,13 @@ pub(super) fn list_item_prefix(
         let marker_style = match item.checkbox {
             Some(true) => Style::default().fg(theme.task_checked),
             Some(false) => Style::default().fg(theme.task_unchecked),
-            None => match list_stack.last().copied().unwrap_or(ListKind::Unordered) {
-                ListKind::Unordered => match depth {
+            None => match list_stack.last() {
+                Some(ListKind::Unordered(_)) | None => match depth {
                     1 => Style::default().fg(theme.list_level_1),
                     2 => Style::default().fg(theme.list_level_2),
                     _ => Style::default().fg(theme.list_level_3),
                 },
-                ListKind::Ordered(_) => Style::default().fg(theme.ordered_list),
+                Some(ListKind::Ordered(_)) => Style::default().fg(theme.ordered_list),
             },
         };
         prefix.push(Span::styled(marker, marker_style));
@@ -146,18 +140,67 @@ pub(super) fn flush_list_item_spans(
     );
 }
 
+fn bullet_symbol_for_depth(depth: usize, bullet_symbols: &[String]) -> String {
+    let fallback = DEFAULT_LIST_BULLET_SYMBOLS[depth.min(DEFAULT_LIST_BULLET_SYMBOLS.len() - 1)];
+    bullet_symbols
+        .get(depth)
+        .or_else(|| bullet_symbols.last())
+        .cloned()
+        .unwrap_or_else(|| fallback.to_owned())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn definition_item_prefixes(
+    blockquote_depth: usize,
+    list_stack: &[ListKind],
+    item_stack: &mut [ItemState],
+    bullet_symbols: &[String],
+    marker_emitted: bool,
+    theme: &MarkdownTheme,
+    marker_colors: &[Option<ratatui::style::Color>],
+) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
+    let mut first_prefix = list_item_prefix(
+        blockquote_depth,
+        list_stack,
+        item_stack,
+        theme,
+        marker_colors,
+    );
+    let mut continuation_prefix = list_item_prefix(
+        blockquote_depth,
+        list_stack,
+        item_stack,
+        theme,
+        marker_colors,
+    );
+    let marker = format!(
+        "{} ",
+        bullet_symbol_for_depth(list_stack.len(), bullet_symbols)
+    );
+    let marker_width = display_width(&marker);
+    if marker_emitted {
+        first_prefix.push(Span::raw(" ".repeat(marker_width)));
+    } else {
+        first_prefix.push(Span::styled(marker, Style::default().fg(theme.alert_note)));
+    }
+    continuation_prefix.push(Span::raw(" ".repeat(marker_width)));
+    (first_prefix, continuation_prefix)
+}
+
 pub(super) fn start_list(
     lines: &mut Vec<Line<'static>>,
     ranges: &mut Vec<LinkSpan>,
     last_block: LastBlock,
     list_stack: &mut Vec<ListKind>,
     start: Option<u64>,
+    bullet_symbols: &[String],
 ) {
     trim_paragraph_gap_before_block(lines, ranges, last_block);
-    list_stack.push(match start {
+    let kind = match start {
         Some(n) => ListKind::Ordered(n),
-        None => ListKind::Unordered,
-    });
+        None => ListKind::Unordered(bullet_symbol_for_depth(list_stack.len(), bullet_symbols)),
+    };
+    list_stack.push(kind);
 }
 
 pub(super) fn end_list(lines: &mut Vec<Line<'static>>, list_stack: &mut Vec<ListKind>) {

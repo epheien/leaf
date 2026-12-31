@@ -363,12 +363,14 @@ fn parse_main_line_numbers_missing_defaults_to_none() {
 
 #[test]
 fn resolve_main_line_numbers_default_false() {
+    let _guard = super::write_theme_test_state();
     std::env::remove_var("LEAF_MAIN_LINE_NUMBERS");
     assert!(!test_resolve_main_line_numbers(None));
 }
 
 #[test]
 fn resolve_main_line_numbers_config_value() {
+    let _guard = super::write_theme_test_state();
     std::env::remove_var("LEAF_MAIN_LINE_NUMBERS");
     assert!(test_resolve_main_line_numbers(Some(true)));
     assert!(!test_resolve_main_line_numbers(Some(false)));
@@ -376,6 +378,7 @@ fn resolve_main_line_numbers_config_value() {
 
 #[test]
 fn resolve_main_line_numbers_env_var_override() {
+    let _guard = super::write_theme_test_state();
     std::env::set_var("LEAF_MAIN_LINE_NUMBERS", "1");
     assert!(test_resolve_main_line_numbers(Some(false)));
 
@@ -388,11 +391,166 @@ fn resolve_main_line_numbers_env_var_override() {
 }
 
 #[test]
+fn parse_toc_on_startup() {
+    let config: LeafConfig = toml::from_str("toc-on-startup = true").unwrap();
+    assert_eq!(config.toc_on_startup, Some(true));
+    let config: LeafConfig = toml::from_str("toc-on-startup = false").unwrap();
+    assert_eq!(config.toc_on_startup, Some(false));
+    let config: LeafConfig = toml::from_str("").unwrap();
+    assert_eq!(config.toc_on_startup, None);
+}
+
+#[test]
+fn resolve_toc_on_startup_default_and_config_value() {
+    let _guard = super::write_theme_test_state();
+    std::env::remove_var("LEAF_TOC_ON_STARTUP");
+    assert!(!test_resolve_toc_on_startup(None));
+    assert!(test_resolve_toc_on_startup(Some(true)));
+    assert!(!test_resolve_toc_on_startup(Some(false)));
+}
+
+#[test]
+fn resolve_toc_on_startup_env_var_override() {
+    let _guard = super::write_theme_test_state();
+    std::env::set_var("LEAF_TOC_ON_STARTUP", "1");
+    assert!(test_resolve_toc_on_startup(None));
+    assert!(test_resolve_toc_on_startup(Some(false)));
+
+    std::env::set_var("LEAF_TOC_ON_STARTUP", "0");
+    assert!(!test_resolve_toc_on_startup(Some(true)));
+
+    std::env::set_var("LEAF_TOC_ON_STARTUP", "invalid");
+    assert!(test_resolve_toc_on_startup(Some(true)));
+    std::env::remove_var("LEAF_TOC_ON_STARTUP");
+}
+
+#[test]
 fn parse_hyper_link_prefix() {
     let config: LeafConfig = toml::from_str(r#"hyper-link-prefix = """#).unwrap();
     assert_eq!(config.hyper_link_prefix.as_deref(), Some(""));
     let config: LeafConfig = toml::from_str(r#"hyper-link-prefix = "→""#).unwrap();
     assert_eq!(config.hyper_link_prefix.as_deref(), Some("→"));
+}
+
+#[test]
+fn scrollbar_thumb_symbol_defaults_and_parses() {
+    let missing: LeafConfig = toml::from_str("").unwrap();
+    assert_eq!(
+        missing.resolved_scrollbar_thumb_symbol(),
+        crate::config::DEFAULT_SCROLLBAR_THUMB_SYMBOL
+    );
+
+    let config: LeafConfig = toml::from_str(r#"scrollbar-thumb-symbol = "┃""#).unwrap();
+    assert_eq!(config.scrollbar_thumb_symbol.as_deref(), Some("┃"));
+    assert_eq!(config.resolved_scrollbar_thumb_symbol(), "┃");
+}
+
+#[test]
+fn scrollbar_thumb_symbol_requires_a_visible_single_cell_grapheme() {
+    use crate::config::is_valid_scrollbar_thumb_symbol;
+
+    for symbol in ["", "ab", " ", "\u{001b}", "界"] {
+        assert!(
+            !is_valid_scrollbar_thumb_symbol(symbol),
+            "expected {symbol:?} to be invalid"
+        );
+    }
+    for symbol in ["█", "┃", "e\u{0301}"] {
+        assert!(
+            is_valid_scrollbar_thumb_symbol(symbol),
+            "expected {symbol:?} to be valid"
+        );
+    }
+}
+
+#[test]
+fn invalid_scrollbar_thumb_symbol_warns_and_uses_default() {
+    let mut config: LeafConfig = toml::from_str(r#"scrollbar-thumb-symbol = "界""#).unwrap();
+
+    assert_eq!(
+        config.validate_scrollbar_thumb_symbol(),
+        Some("scrollbar-thumb-symbol is invalid, using default")
+    );
+    assert_eq!(config.resolved_scrollbar_thumb_symbol(), "█");
+}
+
+#[test]
+fn list_bullet_symbols_default_and_parse() {
+    use crate::config::ListBulletSymbolsSetting;
+
+    let defaults = vec!["•".to_string(), "◦".to_string(), "▸".to_string()];
+    let missing: LeafConfig = toml::from_str("").unwrap();
+    assert_eq!(missing.resolved_list_bullet_symbols(), defaults);
+
+    let empty: LeafConfig = toml::from_str("list-bullet-symbols = []").unwrap();
+    assert_eq!(empty.resolved_list_bullet_symbols(), defaults);
+
+    let config: LeafConfig = toml::from_str(r#"list-bullet-symbols = ["-", "◦", "▸"]"#).unwrap();
+    assert_eq!(
+        config.list_bullet_symbols,
+        ListBulletSymbolsSetting::Valid(vec!["-".into(), "◦".into(), "▸".into()])
+    );
+    assert_eq!(
+        config.resolved_list_bullet_symbols(),
+        vec!["-".to_string(), "◦".to_string(), "▸".to_string()]
+    );
+}
+
+#[test]
+fn list_bullet_symbols_require_visible_single_cell_graphemes() {
+    use crate::config::is_valid_list_bullet_symbol;
+
+    for symbol in ["", "ab", " ", "\u{001b}", "界"] {
+        assert!(
+            !is_valid_list_bullet_symbol(symbol),
+            "expected {symbol:?} to be invalid"
+        );
+    }
+    for symbol in ["-", "•", "e\u{0301}"] {
+        assert!(
+            is_valid_list_bullet_symbol(symbol),
+            "expected {symbol:?} to be valid"
+        );
+    }
+}
+
+#[test]
+fn invalid_list_bullet_symbols_warn_and_use_defaults() {
+    use crate::config::ListBulletSymbolsSetting;
+
+    for source in [
+        r#"list-bullet-symbols = ["-", "ab"]"#,
+        r#"list-bullet-symbols = ["-", 42]"#,
+        r#"list-bullet-symbols = "not an array""#,
+    ] {
+        let mut config: LeafConfig = toml::from_str(source).unwrap();
+
+        assert_eq!(
+            config.validate_list_bullet_symbols(),
+            Some("list-bullet-symbols is invalid, using defaults")
+        );
+        assert_eq!(
+            config.list_bullet_symbols,
+            ListBulletSymbolsSetting::Invalid
+        );
+        assert_eq!(
+            config.resolved_list_bullet_symbols(),
+            vec!["•".to_string(), "◦".to_string(), "▸".to_string()]
+        );
+    }
+}
+
+#[test]
+fn parse_fuzzy_match_path_true() {
+    let toml = r#"fuzzy-match-path = true"#;
+    let config: LeafConfig = toml::from_str(toml).unwrap();
+    assert_eq!(config.fuzzy_match_path, Some(true));
+}
+
+#[test]
+fn parse_fuzzy_match_path_missing_defaults_to_none() {
+    let config: LeafConfig = toml::from_str("").unwrap();
+    assert_eq!(config.fuzzy_match_path, None);
 }
 
 #[test]
@@ -501,4 +659,64 @@ fn parse_keep_soft_breaks_missing_defaults_to_none() {
     let toml = r#"theme = "ocean""#;
     let config: LeafConfig = toml::from_str(toml).unwrap();
     assert_eq!(config.keep_soft_breaks, None);
+}
+
+#[test]
+fn parse_picker_ignored_dirs_list() {
+    let toml = r#"picker-ignored-dirs = ["node_modules", "build"]"#;
+    let config: LeafConfig = toml::from_str(toml).unwrap();
+    assert_eq!(
+        config.picker_ignored_dirs,
+        Some(vec!["node_modules".to_string(), "build".to_string()])
+    );
+}
+
+#[test]
+fn parse_picker_ignored_dirs_missing_defaults_to_none() {
+    let config: LeafConfig = toml::from_str("").unwrap();
+    assert_eq!(config.picker_ignored_dirs, None);
+}
+
+#[test]
+fn parse_toc_sidebar_position() {
+    use crate::config::{SidebarPosition, SidebarPositionSetting};
+    let config: LeafConfig = toml::from_str("").unwrap();
+    assert_eq!(config.toc_sidebar_position, SidebarPositionSetting::Unset);
+    assert_eq!(
+        config.resolved_toc_sidebar_position(),
+        SidebarPosition::Left
+    );
+
+    let config: LeafConfig = toml::from_str(r#"toc-sidebar-position = "left""#).unwrap();
+    assert_eq!(
+        config.resolved_toc_sidebar_position(),
+        SidebarPosition::Left
+    );
+
+    let config: LeafConfig = toml::from_str(r#"toc-sidebar-position = "right""#).unwrap();
+    assert_eq!(
+        config.toc_sidebar_position,
+        SidebarPositionSetting::Valid(SidebarPosition::Right)
+    );
+    assert_eq!(
+        config.resolved_toc_sidebar_position(),
+        SidebarPosition::Right
+    );
+}
+
+#[test]
+fn invalid_toc_sidebar_position_falls_back_to_left() {
+    use crate::config::{SidebarPosition, SidebarPositionSetting};
+    for toml in [
+        r#"toc-sidebar-position = "Right""#,
+        r#"toc-sidebar-position = "top""#,
+        "toc-sidebar-position = 1",
+    ] {
+        let config: LeafConfig = toml::from_str(toml).unwrap();
+        assert_eq!(config.toc_sidebar_position, SidebarPositionSetting::Invalid);
+        assert_eq!(
+            config.resolved_toc_sidebar_position(),
+            SidebarPosition::Left
+        );
+    }
 }
